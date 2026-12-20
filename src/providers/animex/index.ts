@@ -1,15 +1,11 @@
 /**
  * AnimeX provider for modern Nuvio QuickJS runtime.
- *
- * Optimizations:
- * - Fail-fast ARM check first (zero AnimeX calls on non-anime TMDB IDs).
- * - When ARM returns 1 AniList ID, fetches `plyr.animex.one/__data.json` IN PARALLEL
- *   with `graphql.anilist.co` (cuts a full round-trip on seasonal S1 & movies).
- * - Soft-budget guard stops extra server probes after 10s when streams already exist.
- * - Full raw subtitle label/lang forwarded to canonical `normalizeSubtitles`.
+ * Upgrades multi-audio HLS masters (e.g. Sora Krussdomi) to DUAL before deduplication,
+ * removes premature 10s cutoff, keeps valid streams on transient HLS errors,
+ * and wires `parseUserSettings` (pre-fetch `audioFilter`, `customOrigin`, display/ranking).
  */
 
-import { createBudget, DEFAULT_PROBE_BUDGET_MS, DEFAULT_SOFT_BUDGET_MS, elapsedMs, hasBudget } from "../../core/budget";
+import { createBudget, DEFAULT_SOFT_BUDGET_MS, hasBudget } from "../../core/budget";
 import { runBounded } from "../../core/concurrency";
 import { isValidHlsPlaylist, parseHlsMaster } from "../../core/hls-parser";
 import {
@@ -21,7 +17,8 @@ import {
   parseUrlParts,
 } from "../../core/http";
 import { fetchArmEntries, parseIdentityRequest, resolveIdentityFromArm } from "../../core/identity";
-import { buildStreams } from "../../core/stream-builder";
+import { parseUserSettings } from "../../core/settings";
+import { buildStreams, hasDualAudioTracks } from "../../core/stream-builder";
 import { normalizeSubtitles } from "../../core/subtitles";
 import type {
   AudioMode,
@@ -154,7 +151,8 @@ function isSubtitleHeaderCompatible(trackUrl: string, streamUrl: string, streamH
 function collectCompatibleSubtitles(
   tracks: AnimeXSourcesResponse["tracks"],
   streamUrl: string,
-  streamHeaders: Record<string, string>
+  streamHeaders: Record<string, string>,
+  prefLang: string
 ): NuvioSubtitle[] {
   if (!Array.isArray(tracks) || tracks.length === 0) return [];
   const filtered: { url: string; lang?: string; label?: string; kind?: string }[] = [];
@@ -165,20 +163,21 @@ function collectCompatibleSubtitles(
     if (!isSubtitleHeaderCompatible(url, streamUrl, streamHeaders)) continue;
     filtered.push({ url, lang: raw.lang, label: raw.label, kind: raw.kind });
   }
-  return normalizeSubtitles(filtered);
+  return normalizeSubtitles(filtered, prefLang);
 }
 
 async function resolveEpisodeMeta(
+  playerOrigin: string,
   anilistId: number,
   epCandidates: readonly number[],
   budget: Budget
 ): Promise<{ meta: EpisodeMeta; activeEp: number; cfBlocked: boolean } | null> {
   for (const epNum of epCandidates) {
-    if (!hasBudget(budget, 1_200)) break;
-    const url = `${PLAYER_ORIGIN}/e/${encodeURIComponent(String(anilistId))}/${encodeURIComponent(String(epNum))}/__data.json`;
+    if (!hasBudget(budget, 1_100)) break;
+    const url = `${playerOrigin}/e/${encodeURIComponent(String(anilistId))}/${encodeURIComponent(String(epNum))}/__data.json`;
     const res = await fetchText(url, {
-      headers: { "User-Agent": BROWSER_USER_AGENT, Accept: "application/json", Referer: `${PLAYER_ORIGIN}/` },
-      budget, minRemainingMs: 1_000, maxBytes: 128_000,
+      headers: { "User-Agent": BROWSER_USER_AGENT, Accept: "application/json", Referer: `${playerOrigin}/` },
+      budget, minRemainingMs: 900, maxBytes: 128_000,
     });
     if (!res.ok) {
       if (res.error.code === "CF_BLOCKED") {
@@ -193,26 +192,26 @@ async function resolveEpisodeMeta(
 }
 
 async function fetchServerCandidates(
+  playerOrigin: string,
   slug: string,
   activeEp: number,
   job: ServerJob,
+  prefLang: string,
   durationMinutes: number | null | undefined,
   isTvSeries: boolean,
-  hasAnyStream: () => boolean,
   budget: Budget
 ): Promise<StreamCandidate[]> {
-  if (hasAnyStream() && elapsedMs(budget) >= DEFAULT_PROBE_BUDGET_MS) return [];
   const startedAtMs = Date.now();
   const url = `${API_ORIGIN}/rest/api/sources?id=${encodeURIComponent(slug)}&epNum=${encodeURIComponent(String(activeEp))}&type=${encodeURIComponent(job.type)}&providerId=${encodeURIComponent(job.providerId)}`;
   const res = await fetchJson<AnimeXSourcesResponse>(url, {
-    headers: { "User-Agent": BROWSER_USER_AGENT, Accept: "application/json", Referer: `${PLAYER_ORIGIN}/`, Origin: PLAYER_ORIGIN },
+    headers: { "User-Agent": BROWSER_USER_AGENT, Accept: "application/json", Referer: `${playerOrigin}/`, Origin: playerOrigin },
     budget, minRemainingMs: 900, maxBytes: 256_000,
   });
   if (!res.ok) return [];
 
   const rawSources = Array.isArray(res.value.sources) ? res.value.sources : [];
   const rawTracks = Array.isArray(res.value.tracks) ? res.value.tracks : [];
-  const audio: AudioMode = job.type === "dub" ? "dub" : "sub";
+  const baseAudio: AudioMode = job.type === "dub" ? "dub" : "sub";
   const out: StreamCandidate[] = [];
 
   for (let i = 0; i < rawSources.length; i += 1) {
@@ -224,22 +223,33 @@ async function fetchServerCandidates(
     const streamHeaders = resolveStreamHeaders(job.providerId, streamUrl, res.value.headers);
     const isDirectVideo = /\.(?:mp4|mkv|webm)(?:[?#]|$)/i.test(streamUrl);
     const probeAsHls = Boolean(src.isM3U8 || /\.m3u8(?:[?#]|$)/i.test(streamUrl) || !isDirectVideo);
-    let isHls = false;
+    let isHls = probeAsHls;
     let quality = typeof src.quality === "string" || typeof src.quality === "number" ? String(src.quality) : "auto";
     let codec: string | undefined;
     let bitrateBps: number | undefined;
+    let audio: AudioMode = baseAudio;
 
     if (probeAsHls) {
-      const m3u8Res = await fetchText(streamUrl, { headers: streamHeaders, budget, minRemainingMs: 800, maxBytes: 256_000 });
-      if (!m3u8Res.ok || !isValidHlsPlaylist(m3u8Res.value.text)) continue;
-      isHls = true;
-      const parsed = parseHlsMaster(m3u8Res.value.text, m3u8Res.value.url || streamUrl);
-      if (parsed.bestQuality !== "auto") quality = parsed.bestQuality;
-      codec = parsed.bestCodec;
-      bitrateBps = parsed.bestBitrateBps;
+      const m3u8Res = await fetchText(streamUrl, { headers: streamHeaders, budget, minRemainingMs: 700, maxBytes: 256_000 });
+      if (m3u8Res.ok) {
+        if (!isValidHlsPlaylist(m3u8Res.value.text)) continue;
+        isHls = true;
+        const parsed = parseHlsMaster(m3u8Res.value.text, m3u8Res.value.url || streamUrl);
+        if (parsed.bestQuality !== "auto") quality = parsed.bestQuality;
+        codec = parsed.bestCodec;
+        bitrateBps = parsed.bestBitrateBps;
+        if (hasDualAudioTracks(parsed.audioTracks)) audio = "dual";
+      } else if (
+        m3u8Res.error.code === "CF_BLOCKED" ||
+        m3u8Res.error.status === 403 ||
+        m3u8Res.error.status === 404 ||
+        m3u8Res.error.status === 410
+      ) {
+        continue;
+      }
     }
 
-    const subtitles = collectCompatibleSubtitles(rawTracks, streamUrl, streamHeaders);
+    const subtitles = collectCompatibleSubtitles(rawTracks, streamUrl, streamHeaders, prefLang);
     const subMode = subtitles.length > 0 ? "soft" : audio === "dub" ? "none" : "hard";
     out.push({
       providerName: PROVIDER_NAME,
@@ -266,9 +276,12 @@ export async function getStreams(
   mediaType: string,
   season?: string | number,
   episode?: string | number,
-  _userConfig: UserConfig = {}
+  userConfig: UserConfig = {}
 ): Promise<NuvioStream[]> {
+  const cfg = parseUserSettings(userConfig);
+  const playerOrigin = cfg.customOrigin || PLAYER_ORIGIN;
   const budget = createBudget(DEFAULT_SOFT_BUDGET_MS);
+
   const reqRes = parseIdentityRequest(tmdbId, mediaType, season, episode);
   if (!reqRes.ok) {
     debugLog(PROVIDER_ID, `Identity failed (${reqRes.error.code})`, reqRes.error.message);
@@ -281,7 +294,6 @@ export async function getStreams(
     return [];
   }
 
-  // Parallel fast path: when ARM yields a single AniList ID on S1/movie, fetch AniList & AnimeX meta together
   const uniqueAlIds = Array.from(
     new Set(armRes.value.map((r) => r.anilist).filter((id): id is number => typeof id === "number" && id > 0))
   );
@@ -291,7 +303,7 @@ export async function getStreams(
 
   const [idSettled, specMetaSettled] = await Promise.allSettled([
     resolveIdentityFromArm(reqRes.value, armRes.value, budget),
-    speculativeAlId !== null ? resolveEpisodeMeta(speculativeAlId, [speculativeEp], budget) : Promise.resolve(null),
+    speculativeAlId !== null ? resolveEpisodeMeta(playerOrigin, speculativeAlId, [speculativeEp], budget) : Promise.resolve(null),
   ]);
 
   if (idSettled.status !== "fulfilled" || !idSettled.value.ok) return [];
@@ -310,32 +322,22 @@ export async function getStreams(
     if (identity.absoluteEpisode !== null && identity.absoluteEpisode > 0 && identity.absoluteEpisode !== identity.targetEpisode) {
       epCandidates.push(identity.absoluteEpisode);
     }
-    resolved = await resolveEpisodeMeta(identity.anilistId, epCandidates, budget);
+    resolved = await resolveEpisodeMeta(playerOrigin, identity.anilistId, epCandidates, budget);
   }
   if (!resolved || resolved.cfBlocked || !resolved.meta.slug) return [];
 
-  const jobs: ServerJob[] = [
-    ...resolved.meta.subProviders.map((p) => ({ type: "sub" as const, providerId: p.id, label: p.name })),
-    ...resolved.meta.dubProviders.map((p) => ({ type: "dub" as const, providerId: p.id, label: p.name })),
-  ];
+  const jobs: ServerJob[] = [];
+  if (cfg.audioFilter !== "dub") {
+    for (const p of resolved.meta.subProviders) jobs.push({ type: "sub", providerId: p.id, label: p.name });
+  }
+  if (cfg.audioFilter !== "sub") {
+    for (const p of resolved.meta.dubProviders) jobs.push({ type: "dub", providerId: p.id, label: p.name });
+  }
 
-  let foundCount = 0;
   const isTvSeries = identity.isSeries && identity.format === "TV";
   const settled = await runBounded(
     jobs,
-    async (job) => {
-      const items = await fetchServerCandidates(
-        resolved.meta.slug,
-        resolved.activeEp,
-        job,
-        identity.durationMinutes,
-        isTvSeries,
-        () => foundCount > 0,
-        budget
-      );
-      foundCount += items.length;
-      return items;
-    },
+    (job) => fetchServerCandidates(playerOrigin, resolved.meta.slug, resolved.activeEp, job, cfg.preferredSubLang, identity.durationMinutes, isTvSeries, budget),
     { concurrency: 4, budget, minRemainingMs: 900 }
   );
 
@@ -343,5 +345,5 @@ export async function getStreams(
   for (const outcome of settled) {
     if (outcome.status === "fulfilled") candidates.push(...outcome.value);
   }
-  return buildStreams(candidates);
+  return buildStreams(candidates, cfg);
 }

@@ -1,13 +1,8 @@
 /**
  * AniLight provider for modern Nuvio QuickJS runtime.
- *
- * Optimizations:
- * - Fail-fast ARM validation before hitting AniLight.
- * - Runs `POST /sources/verify` token acquisition in parallel with AniList GraphQL.
- * - Bounded lazy LRU caches for `x-source-session` token (10m, auto-refreshed on 401/403)
- *   and catalog target (30m).
- * - Probes exact MP4 byte length via 1-byte `GET Range: bytes=0-0` in parallel with HLS checks.
- * - Passes full raw caption label/lang into canonical `normalizeSubtitles` (no truncation).
+ * Fixes unsorted `Direct 2` labeling, eliminates cross-provider subtitle duplication,
+ * keeps valid Misa HLS streams on transient probe errors, enforces single 4-wide probe pool,
+ * and wires `parseUserSettings` (pre-fetch `audioFilter`, `customOrigin`, display/ranking).
  */
 
 import { createBudget, DEFAULT_SOFT_BUDGET_MS, hasBudget } from "../../core/budget";
@@ -25,7 +20,8 @@ import {
   probeMp4SizeBytes,
 } from "../../core/http";
 import { fetchArmEntries, parseIdentityRequest, resolveIdentityFromArm } from "../../core/identity";
-import { buildStreams } from "../../core/stream-builder";
+import { parseUserSettings } from "../../core/settings";
+import { buildStreams, hasDualAudioTracks } from "../../core/stream-builder";
 import { normalizeSubtitles } from "../../core/subtitles";
 import { buildSearchQueries, pickBestMatch, type MatchCandidate } from "../../core/title-matcher";
 import type {
@@ -75,23 +71,18 @@ interface AniLightSourcesResponse {
 }
 interface ResolvedTarget { readonly animeId: number; readonly episode: number; }
 interface SourceFetchJob { readonly language: "sub" | "dub"; readonly backup: boolean; }
+interface ChannelTaskInput {
+  readonly language: "sub" | "dub";
+  readonly primary: AniLightSourcesResponse | null;
+  readonly backup: AniLightSourcesResponse | null;
+}
 
 const sessionCache = createLruCache<string>(2, 10 * 60_000);
 const catalogCache = createLruCache<ResolvedTarget>(40, 30 * 60_000);
 
-function apiHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  return buildBrowserHeaders(SITE_ORIGIN, extra);
-}
-
 function normalizeFormat(raw: string | null | undefined): AnimeFormat {
   const up = (raw ?? "").trim().toUpperCase();
-  if (up === "MOVIE") return "MOVIE";
-  if (up === "TV_SHORT") return "TV_SHORT";
-  if (up === "OVA") return "OVA";
-  if (up === "ONA") return "ONA";
-  if (up === "SPECIAL") return "SPECIAL";
-  if (up === "TV") return "TV";
-  return "UNKNOWN";
+  return up === "MOVIE" || up === "TV_SHORT" || up === "OVA" || up === "ONA" || up === "SPECIAL" || up === "TV" ? up : "UNKNOWN";
 }
 
 function compactKey(raw: string): string {
@@ -153,14 +144,65 @@ function selectTargetForEpisode(
   return { animeId: matched.id, episode: epNum };
 }
 
-async function acquireToken(budget: Budget, forceRefresh = false): Promise<{ token: string | null; cfBlocked: boolean }> {
+function formatServerLabel(raw: string | undefined, fallback: string): string {
+  const clean = (raw ?? "").trim();
+  if (!clean) return fallback;
+  return /^[a-z]{3,}$/.test(clean) ? clean.charAt(0).toUpperCase() + clean.slice(1) : clean;
+}
+
+function extractQuality(raw: string | number | undefined): string {
+  const text = String(raw ?? "").trim();
+  const m = /(\d{3,4})p/i.exec(text);
+  return m?.[1] ? `${m[1]}p` : text || "auto";
+}
+
+function resolutionScore(quality: string): number {
+  const m = /(\d{3,4})/.exec(quality);
+  return m?.[1] ? Number.parseInt(m[1], 10) : 0;
+}
+
+function firstToken(raw: string | readonly string[] | undefined): string | null {
+  if (typeof raw === "string") return raw.trim() || null;
+  if (Array.isArray(raw)) {
+    for (const item of raw) if (typeof item === "string" && item.trim()) return item.trim();
+  }
+  return null;
+}
+
+function resolveDirectUrl(tokenOrUrl: string, proxyBase: string | undefined): string | null {
+  const clean = tokenOrUrl.trim();
+  if (!clean) return null;
+  if (isHttpUrl(clean)) return clean;
+  return proxyBase && isHttpUrl(proxyBase) ? `${proxyBase.replace(/\/+$/, "")}/e/${clean}` : null;
+}
+
+function extractPayloadCaptions(payload: AniLightSourcesResponse | null, apiBase: string, prefLang: string): NuvioSubtitle[] {
+  const tracks = payload?.tracks;
+  if (!Array.isArray(tracks) || tracks.length === 0) return [];
+  const rawList: { url: string; lang?: string; label?: string; kind?: string }[] = [];
+  for (const t of tracks) {
+    if (!t || typeof t.url !== "string" || !t.url.trim()) continue;
+    const token = t.url.trim();
+    const url = isHttpUrl(token) ? token : `${apiBase}/proxy/captions?token=${encodeURIComponent(token)}`;
+    rawList.push({ url, lang: t.lang, label: t.label, kind: t.kind });
+  }
+  return normalizeSubtitles(rawList, prefLang);
+}
+
+async function acquireToken(
+  siteOrigin: string,
+  apiBase: string,
+  budget: Budget,
+  forceRefresh = false
+): Promise<{ token: string | null; cfBlocked: boolean }> {
+  const cacheKey = `session:${apiBase}`;
   if (!forceRefresh) {
-    const cached = sessionCache.get("session");
+    const cached = sessionCache.get(cacheKey);
     if (cached) return { token: cached, cfBlocked: false };
   }
-  const res = await fetchJson<AniLightVerifyResponse>(`${API_BASE}/sources/verify`, {
+  const res = await fetchJson<AniLightVerifyResponse>(`${apiBase}/sources/verify`, {
     method: "POST",
-    headers: apiHeaders({ "Content-Type": "application/json" }),
+    headers: buildBrowserHeaders(siteOrigin, { "Content-Type": "application/json" }),
     body: JSON.stringify({ token: "direct" }),
     budget, minRemainingMs: 1_200, maxBytes: 64_000,
   });
@@ -170,12 +212,17 @@ async function acquireToken(budget: Budget, forceRefresh = false): Promise<{ tok
   }
   const token = typeof res.value.sessionToken === "string" ? res.value.sessionToken.trim() : "";
   if (!token) return { token: null, cfBlocked: false };
-  sessionCache.set("session", token);
+  sessionCache.set(cacheKey, token);
   return { token, cfBlocked: false };
 }
 
-async function resolveCatalogTarget(identity: AnimeIdentity, budget: Budget): Promise<{ target: ResolvedTarget | null; cfBlocked: boolean }> {
-  const cacheKey = `${identity.anilistId ?? identity.tmdbId}:${identity.targetEpisode}`;
+async function resolveCatalogTarget(
+  identity: AnimeIdentity,
+  siteOrigin: string,
+  apiBase: string,
+  budget: Budget
+): Promise<{ target: ResolvedTarget | null; cfBlocked: boolean }> {
+  const cacheKey = `${apiBase}:${identity.anilistId ?? identity.tmdbId}:${identity.targetEpisode}`;
   const cached = catalogCache.get(cacheKey);
   if (cached) return { target: cached, cfBlocked: false };
 
@@ -187,8 +234,9 @@ async function resolveCatalogTarget(identity: AnimeIdentity, budget: Budget): Pr
     queries,
     async (query) => {
       if (cfBlocked) return [];
-      const res = await fetchJson<unknown>(`${API_BASE}/search?q=${encodeURIComponent(query)}&hideAdult=true`, {
-        headers: apiHeaders(), budget, minRemainingMs: 1_200, maxBytes: 256_000,
+      const res = await fetchJson<unknown>(`${apiBase}/search?q=${encodeURIComponent(query)}&hideAdult=true`, {
+        headers: buildBrowserHeaders(siteOrigin),
+        budget, minRemainingMs: 1_100, maxBytes: 256_000,
       });
       if (!res.ok) {
         if (res.error.code === "CF_BLOCKED") cfBlocked = true;
@@ -243,51 +291,17 @@ async function resolveCatalogTarget(identity: AnimeIdentity, budget: Budget): Pr
   return { target, cfBlocked: false };
 }
 
-function firstToken(raw: string | readonly string[] | undefined): string | null {
-  if (typeof raw === "string") return raw.trim() || null;
-  if (Array.isArray(raw)) {
-    for (const item of raw) if (typeof item === "string" && item.trim()) return item.trim();
-  }
-  return null;
-}
-
-function resolveDirectUrl(tokenOrUrl: string, proxyBase: string | undefined): string | null {
-  const clean = tokenOrUrl.trim();
-  if (!clean) return null;
-  if (isHttpUrl(clean)) return clean;
-  return proxyBase && isHttpUrl(proxyBase) ? `${proxyBase.replace(/\/+$/, "")}/e/${clean}` : null;
-}
-
-function collectCaptions(primary: AniLightSourcesResponse | null, backup: AniLightSourcesResponse | null): NuvioSubtitle[] {
-  const rawList: { url: string; lang?: string; label?: string; kind?: string }[] = [];
-  for (const payload of [primary, backup]) {
-    const tracks = payload?.tracks;
-    if (!Array.isArray(tracks)) continue;
-    for (const t of tracks) {
-      if (!t || typeof t.url !== "string" || !t.url.trim()) continue;
-      const token = t.url.trim();
-      const url = isHttpUrl(token) ? token : `${API_BASE}/proxy/captions?token=${encodeURIComponent(token)}`;
-      rawList.push({ url, lang: t.lang, label: t.label, kind: t.kind });
-    }
-  }
-  return normalizeSubtitles(rawList);
-}
-
-function extractQuality(raw: string | number | undefined): string {
-  const text = String(raw ?? "").trim();
-  const m = /(\d{3,4})p/i.exec(text);
-  return m?.[1] ? `${m[1]}p` : text || "auto";
-}
-
 async function fetchSources(
   target: ResolvedTarget,
   job: SourceFetchJob,
+  siteOrigin: string,
+  apiBase: string,
   token: string,
   budget: Budget
 ): Promise<{ data: AniLightSourcesResponse | null; unauthorized: boolean }> {
-  const url = `${API_BASE}/sources?id=${target.animeId}&episode=${target.episode}&language=${job.language}${job.backup ? "&backup=true" : ""}`;
+  const url = `${apiBase}/sources?id=${target.animeId}&episode=${target.episode}&language=${job.language}${job.backup ? "&backup=true" : ""}`;
   const res = await fetchJson<AniLightSourcesResponse>(url, {
-    headers: apiHeaders({ "x-source-session": token }),
+    headers: buildBrowserHeaders(siteOrigin, { "x-source-session": token }),
     budget, minRemainingMs: 900, maxBytes: 256_000,
   });
   if (!res.ok) {
@@ -296,81 +310,112 @@ async function fetchSources(
   return { data: res.value, unauthorized: false };
 }
 
-async function buildChannelCandidates(
-  language: "sub" | "dub",
-  primary: AniLightSourcesResponse | null,
-  backup: AniLightSourcesResponse | null,
+function buildProbeTasks(
+  channels: readonly ChannelTaskInput[],
+  apiBase: string,
   mediaHeaders: Record<string, string>,
   identity: AnimeIdentity,
+  prefLang: string,
   startedAtMs: number,
   budget: Budget
-): Promise<StreamCandidate[]> {
-  const subtitles = collectCaptions(primary, backup);
-  const audio: AudioMode = language === "dub" ? "dub" : "sub";
-  const subMode = subtitles.length > 0 ? "soft" : audio === "dub" ? "none" : "hard";
+): (() => Promise<StreamCandidate | null>)[] {
   const isTvSeries = identity.isSeries && identity.format === "TV";
+  const tasks: (() => Promise<StreamCandidate | null>)[] = [];
 
-  const primarySources = Array.isArray(primary?.sources) ? primary.sources : [];
-  const primaryProxy = primary?.streamProxies?.[0];
-  const backupSources = Array.isArray(backup?.sources) ? backup.sources : [];
-  const backupProxy = backup?.streamProxies?.[0];
-  const backupLabel = backup?.provider?.trim() || "HLS";
+  for (const ch of channels) {
+    const baseAudio: AudioMode = ch.language === "dub" ? "dub" : "sub";
+    const primaryLabel = formatServerLabel(ch.primary?.provider, "Direct");
+    const primarySubs = extractPayloadCaptions(ch.primary, apiBase, prefLang);
+    const primarySubMode = primarySubs.length > 0 ? "soft" : baseAudio === "dub" ? "none" : "hard";
+    const primaryProxy = ch.primary?.streamProxies?.[0];
 
-  const primaryTasks = primarySources.map((entry, idx) => async (): Promise<StreamCandidate | null> => {
-    const token = firstToken(entry.url);
-    const url = token ? resolveDirectUrl(token, primaryProxy) : null;
-    if (!url) return null;
-    const isHls = (entry.type ?? "").toLowerCase() === "hls" || /\.m3u8(?:[?#]|$)/i.test(url);
-    const sizeBytes = !isHls ? await probeMp4SizeBytes(url, mediaHeaders, budget) : null;
-    return {
-      providerName: PROVIDER_NAME,
-      server: `Direct${idx > 0 ? ` ${idx + 1}` : ""}`,
-      url,
-      format: isHls ? "hls" : "mp4",
-      quality: extractQuality(entry.quality),
-      ...(sizeBytes !== null ? { sizeBytes } : {}),
-      durationMinutes: identity.durationMinutes,
-      isTvSeries,
-      audio,
-      subMode,
-      headers: mediaHeaders,
-      latencyMs: Date.now() - startedAtMs,
-      ...(subtitles.length > 0 ? { subtitles } : {}),
-    };
-  });
+    // Sort primary sources by resolution descending BEFORE assigning server labels
+    const primaryEntries = (Array.isArray(ch.primary?.sources) ? ch.primary.sources : [])
+      .map((entry) => {
+        const token = firstToken(entry.url);
+        const url = token ? resolveDirectUrl(token, primaryProxy) : null;
+        const quality = extractQuality(entry.quality);
+        return url ? { entry, url, quality, rank: resolutionScore(quality) } : null;
+      })
+      .filter((x): x is { entry: AniLightSourceRaw; url: string; quality: string; rank: number } => x !== null)
+      .sort((a, b) => b.rank - a.rank);
 
-  const backupTasks = backupSources.map((entry, idx) => async (): Promise<StreamCandidate | null> => {
-    const token = firstToken(entry.url);
-    const url = token ? resolveDirectUrl(token, backupProxy) : null;
-    if (!url) return null;
-    const plRes = await fetchText(url, { headers: mediaHeaders, budget, minRemainingMs: 800, maxBytes: 256_000 });
-    if (!plRes.ok || !isValidHlsPlaylist(plRes.value.text)) return null;
-    const parsed = parseHlsMaster(plRes.value.text, plRes.value.url || url);
-    return {
-      providerName: PROVIDER_NAME,
-      server: `${backupLabel}${idx > 0 ? ` ${idx + 1}` : ""}`,
-      url,
-      format: "hls",
-      quality: parsed.bestQuality !== "auto" ? parsed.bestQuality : extractQuality(entry.quality),
-      codec: parsed.bestCodec,
-      bitrateBps: parsed.bestBitrateBps,
-      durationMinutes: identity.durationMinutes,
-      isTvSeries,
-      audio,
-      subMode,
-      headers: mediaHeaders,
-      latencyMs: Date.now() - startedAtMs,
-      ...(subtitles.length > 0 ? { subtitles } : {}),
-    };
-  });
+    for (const item of primaryEntries) {
+      tasks.push(async (): Promise<StreamCandidate | null> => {
+        const isHls = (item.entry.type ?? "").toLowerCase() === "hls" || /\.m3u8(?:[?#]|$)/i.test(item.url);
+        const sizeBytes = !isHls && hasBudget(budget, 4_000)
+          ? await probeMp4SizeBytes(item.url, mediaHeaders, budget)
+          : null;
+        return {
+          providerName: PROVIDER_NAME,
+          server: primaryLabel,
+          url: item.url,
+          format: isHls ? "hls" : "mp4",
+          quality: item.quality,
+          ...(sizeBytes !== null ? { sizeBytes } : {}),
+          durationMinutes: identity.durationMinutes,
+          isTvSeries,
+          audio: baseAudio,
+          subMode: primarySubMode,
+          headers: mediaHeaders,
+          latencyMs: Date.now() - startedAtMs,
+          ...(primarySubs.length > 0 ? { subtitles: primarySubs } : {}),
+        };
+      });
+    }
 
-  // Run MP4 1-byte Range size probes in parallel with HLS playlist checks
-  const settled = await runBounded([...primaryTasks, ...backupTasks], (fn) => fn(), { concurrency: 4, budget, minRemainingMs: 800 });
-  const out: StreamCandidate[] = [];
-  for (const outcome of settled) {
-    if (outcome.status === "fulfilled" && outcome.value) out.push(outcome.value);
+    const backupLabel = formatServerLabel(ch.backup?.provider, "Misa");
+    const backupSubs = extractPayloadCaptions(ch.backup, apiBase, prefLang);
+    const backupSubMode = backupSubs.length > 0 ? "soft" : baseAudio === "dub" ? "none" : "hard";
+    const backupProxy = ch.backup?.streamProxies?.[0];
+    const backupSources = Array.isArray(ch.backup?.sources) ? ch.backup.sources : [];
+
+    for (const entry of backupSources) {
+      const token = firstToken(entry.url);
+      const url = token ? resolveDirectUrl(token, backupProxy) : null;
+      if (!url) continue;
+      tasks.push(async (): Promise<StreamCandidate | null> => {
+        let quality = extractQuality(entry.quality);
+        let codec: string | undefined;
+        let bitrateBps: number | undefined;
+        let audio: AudioMode = baseAudio;
+
+        const plRes = await fetchText(url, { headers: mediaHeaders, budget, minRemainingMs: 700, maxBytes: 256_000 });
+        if (plRes.ok) {
+          if (!isValidHlsPlaylist(plRes.value.text)) return null;
+          const parsed = parseHlsMaster(plRes.value.text, plRes.value.url || url);
+          if (parsed.bestQuality !== "auto") quality = parsed.bestQuality;
+          codec = parsed.bestCodec;
+          bitrateBps = parsed.bestBitrateBps;
+          if (hasDualAudioTracks(parsed.audioTracks)) audio = "dual";
+        } else if (
+          plRes.error.code === "CF_BLOCKED" ||
+          plRes.error.status === 403 ||
+          plRes.error.status === 404 ||
+          plRes.error.status === 410
+        ) {
+          return null;
+        }
+        return {
+          providerName: PROVIDER_NAME,
+          server: backupLabel,
+          url,
+          format: "hls",
+          quality,
+          codec,
+          bitrateBps,
+          durationMinutes: identity.durationMinutes,
+          isTvSeries,
+          audio,
+          subMode: backupSubMode,
+          headers: mediaHeaders,
+          latencyMs: Date.now() - startedAtMs,
+          ...(backupSubs.length > 0 ? { subtitles: backupSubs } : {}),
+        };
+      });
+    }
   }
-  return out;
+  return tasks;
 }
 
 export async function getStreams(
@@ -378,26 +423,28 @@ export async function getStreams(
   mediaType: string,
   season?: string | number,
   episode?: string | number,
-  _userConfig: UserConfig = {}
+  userConfig: UserConfig = {}
 ): Promise<NuvioStream[]> {
+  const cfg = parseUserSettings(userConfig);
+  const siteOrigin = cfg.customOrigin || SITE_ORIGIN;
+  const apiBase = cfg.customOrigin && cfg.customOrigin !== SITE_ORIGIN ? `${cfg.customOrigin}/api` : API_BASE;
   const budget = createBudget(DEFAULT_SOFT_BUDGET_MS);
+
   const reqRes = parseIdentityRequest(tmdbId, mediaType, season, episode);
   if (!reqRes.ok) {
     debugLog(PROVIDER_ID, `Identity failed (${reqRes.error.code})`, reqRes.error.message);
     return [];
   }
 
-  // Fail fast on non-anime TMDB IDs via ARM before touching AniLight
   const armRes = await fetchArmEntries(reqRes.value.tmdbId, budget);
   if (!armRes.ok) {
     debugLog(PROVIDER_ID, `Identity failed (${armRes.error.code})`, armRes.error.message);
     return [];
   }
 
-  // Run AniList GraphQL and AniLight session verify IN PARALLEL
   const [idSettled, tokenSettled] = await Promise.allSettled([
     resolveIdentityFromArm(reqRes.value, armRes.value, budget),
-    acquireToken(budget),
+    acquireToken(siteOrigin, apiBase, budget),
   ]);
   if (idSettled.status !== "fulfilled" || !idSettled.value.ok) return [];
   if (tokenSettled.status !== "fulfilled" || tokenSettled.value.cfBlocked || !tokenSettled.value.token) return [];
@@ -405,54 +452,61 @@ export async function getStreams(
   const identity = idSettled.value.value;
   let sessionToken = tokenSettled.value.token;
 
-  const catalog = await resolveCatalogTarget(identity, budget);
+  const catalog = await resolveCatalogTarget(identity, siteOrigin, apiBase, budget);
   if (catalog.cfBlocked || !catalog.target || !hasBudget(budget, 900)) return [];
 
-  const jobs: SourceFetchJob[] = [
-    { language: "sub", backup: false },
-    { language: "sub", backup: true },
-    { language: "dub", backup: false },
-    { language: "dub", backup: true },
-  ];
+  const jobs: SourceFetchJob[] = [];
+  if (cfg.audioFilter !== "dub") {
+    jobs.push({ language: "sub", backup: false }, { language: "sub", backup: true });
+  }
+  if (cfg.audioFilter !== "sub") {
+    jobs.push({ language: "dub", backup: false }, { language: "dub", backup: true });
+  }
 
   const startedAtMs = Date.now();
   let payloadSettled = await runBounded(
     jobs,
-    (job) => fetchSources(catalog.target as ResolvedTarget, job, sessionToken, budget),
+    (job) => fetchSources(catalog.target as ResolvedTarget, job, siteOrigin, apiBase, sessionToken, budget),
     { concurrency: 4, budget, minRemainingMs: 900 }
   );
 
-  // If cached session token expired server-side (401/403), refresh once cleanly
   const hadAuthFail = payloadSettled.some((o) => o.status === "fulfilled" && o.value.unauthorized);
   if (hadAuthFail && payloadSettled.every((o) => o.status !== "fulfilled" || !o.value.data)) {
-    sessionCache.delete("session");
-    const refreshed = await acquireToken(budget, true);
+    sessionCache.delete(`session:${apiBase}`);
+    const refreshed = await acquireToken(siteOrigin, apiBase, budget, true);
     if (refreshed.token) {
       sessionToken = refreshed.token;
       payloadSettled = await runBounded(
         jobs,
-        (job) => fetchSources(catalog.target as ResolvedTarget, job, sessionToken, budget),
+        (job) => fetchSources(catalog.target as ResolvedTarget, job, siteOrigin, apiBase, sessionToken, budget),
         { concurrency: 4, budget, minRemainingMs: 900 }
       );
     }
   }
 
-  const pick = (i: number): AniLightSourcesResponse | null =>
-    payloadSettled[i]?.status === "fulfilled" ? payloadSettled[i].value.data : null;
+  const findPayload = (lang: "sub" | "dub", backup: boolean): AniLightSourcesResponse | null => {
+    const idx = jobs.findIndex((j) => j.language === lang && j.backup === backup);
+    return idx >= 0 && payloadSettled[idx]?.status === "fulfilled" ? payloadSettled[idx].value.data : null;
+  };
+
+  const channels: ChannelTaskInput[] = [];
+  if (cfg.audioFilter !== "dub") {
+    channels.push({ language: "sub", primary: findPayload("sub", false), backup: findPayload("sub", true) });
+  }
+  if (cfg.audioFilter !== "sub") {
+    channels.push({ language: "dub", primary: findPayload("dub", false), backup: findPayload("dub", true) });
+  }
 
   const mediaHeaders: Record<string, string> = {
     "User-Agent": BROWSER_USER_AGENT,
-    Referer: `${SITE_ORIGIN}/`,
-    Origin: SITE_ORIGIN,
+    Referer: `${siteOrigin}/`,
+    Origin: siteOrigin,
   };
-
-  const [subS, dubS] = await Promise.allSettled([
-    buildChannelCandidates("sub", pick(0), pick(1), mediaHeaders, identity, startedAtMs, budget),
-    buildChannelCandidates("dub", pick(2), pick(3), mediaHeaders, identity, startedAtMs, budget),
-  ]);
-
+  const tasks = buildProbeTasks(channels, apiBase, mediaHeaders, identity, cfg.preferredSubLang, startedAtMs, budget);
+  const settled = await runBounded(tasks, (fn) => fn(), { concurrency: 4, budget, minRemainingMs: 800 });
   const all: StreamCandidate[] = [];
-  if (subS.status === "fulfilled") all.push(...subS.value);
-  if (dubS.status === "fulfilled") all.push(...dubS.value);
-  return buildStreams(all);
+  for (const outcome of settled) {
+    if (outcome.status === "fulfilled" && outcome.value) all.push(outcome.value);
+  }
+  return buildStreams(all, cfg);
 }

@@ -3,345 +3,227 @@
  * Zero Node/WebCrypto/Buffer/atob dependencies; lazy S-box init avoids top-level work.
  */
 
-const B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const AES_BLOCK_SIZE = 16;
-const AES256_KEY_SIZE = 32;
-const AES256_ROUNDS = 14;
-const RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40] as const;
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BLK = 16;
+const KEY_SZ = 32;
+const ROUNDS = 14;
+const RCON = [1, 2, 4, 8, 16, 32, 64] as const;
 
-let sboxTable: Uint8Array | null = null;
-let invSboxTable: Uint8Array | null = null;
+let sb: Uint8Array | null = null;
+let isb: Uint8Array | null = null;
 
-function gfMul(a: number, b: number): number {
-  let x = a & 0xff;
-  let y = b & 0xff;
+function gmul(a: number, b: number): number {
+  let x = a & 255;
+  let y = b & 255;
   let p = 0;
   for (let i = 0; i < 8; i += 1) {
-    if ((y & 1) !== 0) p ^= x;
-    const hi = (x & 0x80) !== 0;
-    x = (x << 1) & 0xff;
-    if (hi) x ^= 0x1b;
+    if (y & 1) p ^= x;
+    const hi = x & 128;
+    x = (x << 1) & 255;
+    if (hi) x ^= 27;
     y >>= 1;
   }
-  return p & 0xff;
+  return p & 255;
 }
 
-function gfInv(a: number): number {
-  if ((a & 0xff) === 0) return 0;
-  // a^254 mod x^8 + x^4 + x^3 + x + 1
-  let result = 1;
-  let base = a & 0xff;
-  let exp = 254;
-  while (exp > 0) {
-    if ((exp & 1) !== 0) result = gfMul(result, base);
-    base = gfMul(base, base);
-    exp >>= 1;
+function ginv(a: number): number {
+  if (!(a & 255)) return 0;
+  let r = 1;
+  let b = a & 255;
+  for (let e = 254; e > 0; e >>= 1) {
+    if (e & 1) r = gmul(r, b);
+    b = gmul(b, b);
   }
-  return result;
+  return r;
 }
 
-function rotl8(value: number, shift: number): number {
-  return ((value << shift) | (value >>> (8 - shift))) & 0xff;
-}
+const rotl = (v: number, s: number): number => ((v << s) | (v >>> (8 - s))) & 255;
 
-function ensureSboxes(): { sbox: Uint8Array; invSbox: Uint8Array } {
-  if (sboxTable && invSboxTable) {
-    return { sbox: sboxTable, invSbox: invSboxTable };
-  }
-  const sbox = new Uint8Array(256);
-  const invSbox = new Uint8Array(256);
+function sboxes(): { s: Uint8Array; i: Uint8Array } {
+  if (sb && isb) return { s: sb, i: isb };
+  const s = new Uint8Array(256);
+  const inv = new Uint8Array(256);
   for (let x = 0; x < 256; x += 1) {
-    const inv = gfInv(x);
-    const s =
-      (inv ^ rotl8(inv, 1) ^ rotl8(inv, 2) ^ rotl8(inv, 3) ^ rotl8(inv, 4) ^ 0x63) & 0xff;
-    sbox[x] = s;
-    invSbox[s] = x;
+    const q = ginv(x);
+    const v = (q ^ rotl(q, 1) ^ rotl(q, 2) ^ rotl(q, 3) ^ rotl(q, 4) ^ 99) & 255;
+    s[x] = v;
+    inv[v] = x;
   }
-  sboxTable = sbox;
-  invSboxTable = invSbox;
-  return { sbox, invSbox };
+  sb = s;
+  isb = inv;
+  return { s, i: inv };
 }
 
-function expandKey256(key: Uint8Array, sbox: Uint8Array): Uint8Array {
-  if (key.length !== AES256_KEY_SIZE) throw new Error(`Bad key length: ${key.length}`);
-  const w = new Uint8Array(AES_BLOCK_SIZE * (AES256_ROUNDS + 1));
-  w.set(key, 0);
+function expKey(k: Uint8Array, s: Uint8Array): Uint8Array {
+  if (k.length !== KEY_SZ) throw new Error(`Bad key:${k.length}`);
+  const w = new Uint8Array(BLK * (ROUNDS + 1));
+  w.set(k, 0);
   for (let i = 8; i < 60; i += 1) {
     const p = (i - 1) * 4;
-    let t0 = w[p] ?? 0;
-    let t1 = w[p + 1] ?? 0;
-    let t2 = w[p + 2] ?? 0;
-    let t3 = w[p + 3] ?? 0;
-    if (i % 8 === 0) {
-      const r0 = sbox[t1] ?? 0;
-      t1 = sbox[t2] ?? 0;
-      t2 = sbox[t3] ?? 0;
-      t3 = sbox[t0] ?? 0;
-      t0 = r0 ^ (RCON[i / 8 - 1] ?? 0);
+    let a = w[p] ?? 0;
+    let b = w[p + 1] ?? 0;
+    let c = w[p + 2] ?? 0;
+    let d = w[p + 3] ?? 0;
+    if (!(i % 8)) {
+      const r = s[b] ?? 0;
+      b = s[c] ?? 0; c = s[d] ?? 0; d = s[a] ?? 0; a = r ^ (RCON[i / 8 - 1] ?? 0);
     } else if (i % 8 === 4) {
-      t0 = sbox[t0] ?? 0;
-      t1 = sbox[t1] ?? 0;
-      t2 = sbox[t2] ?? 0;
-      t3 = sbox[t3] ?? 0;
+      a = s[a] ?? 0; b = s[b] ?? 0; c = s[c] ?? 0; d = s[d] ?? 0;
     }
-    const s = (i - 8) * 4;
-    const d = i * 4;
-    w[d] = (w[s] ?? 0) ^ t0;
-    w[d + 1] = (w[s + 1] ?? 0) ^ t1;
-    w[d + 2] = (w[s + 2] ?? 0) ^ t2;
-    w[d + 3] = (w[s + 3] ?? 0) ^ t3;
+    const q = (i - 8) * 4;
+    const o = i * 4;
+    w[o] = (w[q] ?? 0) ^ a;
+    w[o + 1] = (w[q + 1] ?? 0) ^ b;
+    w[o + 2] = (w[q + 2] ?? 0) ^ c;
+    w[o + 3] = (w[q + 3] ?? 0) ^ d;
   }
   return w;
 }
 
-function addRoundKey(state: Uint8Array, roundKeys: Uint8Array, round: number): void {
-  const offset = round * AES_BLOCK_SIZE;
-  for (let i = 0; i < AES_BLOCK_SIZE; i += 1) {
-    state[i] = (state[i] ?? 0) ^ (roundKeys[offset + i] ?? 0);
+function ark(st: Uint8Array, rk: Uint8Array, r: number): void {
+  const o = r * BLK;
+  for (let i = 0; i < BLK; i += 1) st[i] = (st[i] ?? 0) ^ (rk[o + i] ?? 0);
+}
+
+function sub(st: Uint8Array, t: Uint8Array): void {
+  for (let i = 0; i < BLK; i += 1) st[i] = t[st[i] ?? 0] ?? 0;
+}
+
+function sh(s: Uint8Array, inv: boolean): void {
+  if (!inv) {
+    let t = s[1] ?? 0; s[1] = s[5] ?? 0; s[5] = s[9] ?? 0; s[9] = s[13] ?? 0; s[13] = t;
+    t = s[15] ?? 0; s[15] = s[11] ?? 0; s[11] = s[7] ?? 0; s[7] = s[3] ?? 0; s[3] = t;
+  } else {
+    let t = s[13] ?? 0; s[13] = s[9] ?? 0; s[9] = s[5] ?? 0; s[5] = s[1] ?? 0; s[1] = t;
+    t = s[3] ?? 0; s[3] = s[7] ?? 0; s[7] = s[11] ?? 0; s[11] = s[15] ?? 0; s[15] = t;
   }
+  const a = s[2] ?? 0; const b = s[6] ?? 0;
+  s[2] = s[10] ?? 0; s[6] = s[14] ?? 0; s[10] = a; s[14] = b;
 }
 
-function subBytes(state: Uint8Array, table: Uint8Array): void {
-  for (let i = 0; i < AES_BLOCK_SIZE; i += 1) {
-    state[i] = table[state[i] ?? 0] ?? 0;
-  }
-}
-
-function shiftRows(s: Uint8Array): void {
-  let t = s[1] ?? 0;
-  s[1] = s[5] ?? 0; s[5] = s[9] ?? 0; s[9] = s[13] ?? 0; s[13] = t;
-  t = s[2] ?? 0; const t2 = s[6] ?? 0;
-  s[2] = s[10] ?? 0; s[6] = s[14] ?? 0; s[10] = t; s[14] = t2;
-  t = s[15] ?? 0;
-  s[15] = s[11] ?? 0; s[11] = s[7] ?? 0; s[7] = s[3] ?? 0; s[3] = t;
-}
-
-function invShiftRows(s: Uint8Array): void {
-  let t = s[13] ?? 0;
-  s[13] = s[9] ?? 0; s[9] = s[5] ?? 0; s[5] = s[1] ?? 0; s[1] = t;
-  t = s[2] ?? 0; const t2 = s[6] ?? 0;
-  s[2] = s[10] ?? 0; s[6] = s[14] ?? 0; s[10] = t; s[14] = t2;
-  t = s[3] ?? 0;
-  s[3] = s[7] ?? 0; s[7] = s[11] ?? 0; s[11] = s[15] ?? 0; s[15] = t;
-}
-
-function mixColumns(s: Uint8Array): void {
+function mix(s: Uint8Array, m0: number, m1: number, m2: number, m3: number): void {
   for (let c = 0; c < 4; c += 1) {
     const o = c * 4;
-    const a0 = s[o] ?? 0; const a1 = s[o + 1] ?? 0;
-    const a2 = s[o + 2] ?? 0; const a3 = s[o + 3] ?? 0;
-    s[o] = gfMul(a0, 2) ^ gfMul(a1, 3) ^ a2 ^ a3;
-    s[o + 1] = a0 ^ gfMul(a1, 2) ^ gfMul(a2, 3) ^ a3;
-    s[o + 2] = a0 ^ a1 ^ gfMul(a2, 2) ^ gfMul(a3, 3);
-    s[o + 3] = gfMul(a0, 3) ^ a1 ^ a2 ^ gfMul(a3, 2);
+    const a = s[o] ?? 0; const b = s[o + 1] ?? 0; const x = s[o + 2] ?? 0; const d = s[o + 3] ?? 0;
+    s[o] = gmul(a, m0) ^ gmul(b, m1) ^ gmul(x, m2) ^ gmul(d, m3);
+    s[o + 1] = gmul(a, m3) ^ gmul(b, m0) ^ gmul(x, m1) ^ gmul(d, m2);
+    s[o + 2] = gmul(a, m2) ^ gmul(b, m3) ^ gmul(x, m0) ^ gmul(d, m1);
+    s[o + 3] = gmul(a, m1) ^ gmul(b, m2) ^ gmul(x, m3) ^ gmul(d, m0);
   }
-}
-
-function invMixColumns(s: Uint8Array): void {
-  for (let c = 0; c < 4; c += 1) {
-    const o = c * 4;
-    const a0 = s[o] ?? 0; const a1 = s[o + 1] ?? 0;
-    const a2 = s[o + 2] ?? 0; const a3 = s[o + 3] ?? 0;
-    s[o] = gfMul(a0, 0x0e) ^ gfMul(a1, 0x0b) ^ gfMul(a2, 0x0d) ^ gfMul(a3, 0x09);
-    s[o + 1] = gfMul(a0, 0x09) ^ gfMul(a1, 0x0e) ^ gfMul(a2, 0x0b) ^ gfMul(a3, 0x0d);
-    s[o + 2] = gfMul(a0, 0x0d) ^ gfMul(a1, 0x09) ^ gfMul(a2, 0x0e) ^ gfMul(a3, 0x0b);
-    s[o + 3] = gfMul(a0, 0x0b) ^ gfMul(a1, 0x0d) ^ gfMul(a2, 0x09) ^ gfMul(a3, 0x0e);
-  }
-}
-
-function encryptBlock(block: Uint8Array, roundKeys: Uint8Array, sbox: Uint8Array): void {
-  addRoundKey(block, roundKeys, 0);
-  for (let r = 1; r < AES256_ROUNDS; r += 1) {
-    subBytes(block, sbox);
-    shiftRows(block);
-    mixColumns(block);
-    addRoundKey(block, roundKeys, r);
-  }
-  subBytes(block, sbox);
-  shiftRows(block);
-  addRoundKey(block, roundKeys, AES256_ROUNDS);
-}
-
-function decryptBlock(block: Uint8Array, roundKeys: Uint8Array, invSbox: Uint8Array): void {
-  addRoundKey(block, roundKeys, AES256_ROUNDS);
-  for (let r = AES256_ROUNDS - 1; r >= 1; r -= 1) {
-    invShiftRows(block);
-    subBytes(block, invSbox);
-    addRoundKey(block, roundKeys, r);
-    invMixColumns(block);
-  }
-  invShiftRows(block);
-  subBytes(block, invSbox);
-  addRoundKey(block, roundKeys, 0);
 }
 
 export function utf8ToBytes(str: string): Uint8Array {
-  const bytes: number[] = [];
-  for (let i = 0; i < str.length; i += 1) {
-    let code = str.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
-      const next = str.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        code = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
-        i += 1;
-      }
-    }
-    if (code <= 0x7f) {
-      bytes.push(code);
-    } else if (code <= 0x7ff) {
-      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-    } else if (code <= 0xffff) {
-      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
-    } else {
-      bytes.push(
-        0xf0 | (code >> 18),
-        0x80 | ((code >> 12) & 0x3f),
-        0x80 | ((code >> 6) & 0x3f),
-        0x80 | (code & 0x3f)
-      );
-    }
-  }
-  return Uint8Array.from(bytes);
-}
-
-export function bytesToUtf8(bytes: Uint8Array): string {
-  let out = "";
-  let i = 0;
-  while (i < bytes.length) {
-    const b0 = bytes[i++] ?? 0;
-    if (b0 < 0x80) {
-      out += String.fromCharCode(b0);
-    } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
-      const b1 = bytes[i++] ?? 0;
-      out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
-    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
-      const b1 = bytes[i++] ?? 0;
-      const b2 = bytes[i++] ?? 0;
-      out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
-    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
-      const b1 = bytes[i++] ?? 0;
-      const b2 = bytes[i++] ?? 0;
-      const b3 = bytes[i++] ?? 0;
-      const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
-      const adj = cp - 0x10000;
-      out += String.fromCharCode(0xd800 | (adj >> 10), 0xdc00 | (adj & 0x3ff));
-    } else {
-      out += "\ufffd";
-    }
-  }
-  return out;
-}
-
-export function padUtf8ToBytes(value: string, targetLength: number): Uint8Array {
-  const src = utf8ToBytes(value);
-  const out = new Uint8Array(targetLength);
-  out.set(src.subarray(0, targetLength), 0);
-  return out;
-}
-
-export function base64UrlToBytes(input: string): Uint8Array {
-  const cleaned = input.trim().replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
-  if (!cleaned) return new Uint8Array(0);
-  const padLen = (4 - (cleaned.length % 4)) % 4;
-  const padded = cleaned + "=".repeat(padLen);
-  if (padded.length % 4 !== 0) {
-    throw new Error("Invalid Base64 length");
-  }
-
   const out: number[] = [];
-  for (let i = 0; i < padded.length; i += 4) {
-    const c0 = padded[i] ?? "=";
-    const c1 = padded[i + 1] ?? "=";
-    const c2 = padded[i + 2] ?? "=";
-    const c3 = padded[i + 3] ?? "=";
-    const v0 = B64_ALPHABET.indexOf(c0);
-    const v1 = B64_ALPHABET.indexOf(c1);
-    const v2 = c2 === "=" ? -1 : B64_ALPHABET.indexOf(c2);
-    const v3 = c3 === "=" ? -1 : B64_ALPHABET.indexOf(c3);
-    if (v0 < 0 || v1 < 0 || (c2 !== "=" && v2 < 0) || (c3 !== "=" && v3 < 0)) {
-      throw new Error("Bad Base64");
+  for (let i = 0; i < str.length; i += 1) {
+    let c = str.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+      const n = str.charCodeAt(i + 1);
+      if (n >= 0xdc00 && n <= 0xdfff) { c = ((c - 0xd800) << 10) + (n - 0xdc00) + 0x10000; i += 1; }
     }
-    const n = (v0 << 18) | (v1 << 12) | ((v2 < 0 ? 0 : v2) << 6) | (v3 < 0 ? 0 : v3);
-    out.push((n >> 16) & 0xff);
-    if (v2 >= 0) out.push((n >> 8) & 0xff);
-    if (v3 >= 0) out.push(n & 0xff);
+    if (c <= 127) out.push(c);
+    else if (c <= 0x7ff) out.push(192 | (c >> 6), 128 | (c & 63));
+    else if (c <= 0xffff) out.push(224 | (c >> 12), 128 | ((c >> 6) & 63), 128 | (c & 63));
+    else out.push(240 | (c >> 18), 128 | ((c >> 12) & 63), 128 | ((c >> 6) & 63), 128 | (c & 63));
   }
   return Uint8Array.from(out);
 }
 
-export function pkcs7Pad(data: Uint8Array, blockSize = AES_BLOCK_SIZE): Uint8Array {
-  const padLen = blockSize - (data.length % blockSize);
-  const out = new Uint8Array(data.length + padLen);
-  out.set(data, 0);
-  out.fill(padLen, data.length);
-  return out;
-}
-
-export function pkcs7Unpad(data: Uint8Array): Uint8Array {
-  if (data.length === 0 || data.length % AES_BLOCK_SIZE !== 0) throw new Error("Bad padlen");
-  const padLen = data[data.length - 1] ?? 0;
-  if (padLen < 1 || padLen > AES_BLOCK_SIZE || padLen > data.length) throw new Error("Bad PKCS7");
-  for (let i = data.length - padLen; i < data.length; i += 1) {
-    if (data[i] !== padLen) throw new Error("Bad PKCS7");
-  }
-  return data.subarray(0, data.length - padLen);
-}
-
-export function aes256CbcEncrypt(
-  plaintext: Uint8Array,
-  key: Uint8Array,
-  iv: Uint8Array
-): Uint8Array {
-  if (iv.length !== AES_BLOCK_SIZE) {
-    throw new Error(`AES-256-CBC requires a 16-byte IV (got ${iv.length})`);
-  }
-  const { sbox } = ensureSboxes();
-  const roundKeys = expandKey256(key, sbox);
-  const padded = pkcs7Pad(plaintext, AES_BLOCK_SIZE);
-  const out = new Uint8Array(padded.length);
-  const prev = new Uint8Array(iv);
-  const block = new Uint8Array(AES_BLOCK_SIZE);
-
-  for (let offset = 0; offset < padded.length; offset += AES_BLOCK_SIZE) {
-    for (let i = 0; i < AES_BLOCK_SIZE; i += 1) {
-      block[i] = (padded[offset + i] ?? 0) ^ (prev[i] ?? 0);
-    }
-    encryptBlock(block, roundKeys, sbox);
-    out.set(block, offset);
-    prev.set(block, 0);
+export function bytesToUtf8(b: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < b.length;) {
+    const a = b[i++] ?? 0;
+    if (a < 128) out += String.fromCharCode(a);
+    else if ((a & 224) === 192 && i < b.length) out += String.fromCharCode(((a & 31) << 6) | ((b[i++] ?? 0) & 63));
+    else if ((a & 240) === 224 && i + 1 < b.length) out += String.fromCharCode(((a & 15) << 12) | (((b[i++] ?? 0) & 63) << 6) | ((b[i++] ?? 0) & 63));
+    else if ((a & 248) === 240 && i + 2 < b.length) {
+      const cp = (((a & 7) << 18) | (((b[i++] ?? 0) & 63) << 12) | (((b[i++] ?? 0) & 63) << 6) | ((b[i++] ?? 0) & 63)) - 0x10000;
+      out += String.fromCharCode(0xd800 | (cp >> 10), 0xdc00 | (cp & 0x3ff));
+    } else out += "\ufffd";
   }
   return out;
 }
 
-export function aes256CbcDecrypt(
-  ct: Uint8Array,
-  key: Uint8Array,
-  iv: Uint8Array
-): Uint8Array {
-  if (iv.length !== AES_BLOCK_SIZE) throw new Error(`Bad IV: ${iv.length}`);
-  if (ct.length === 0 || ct.length % AES_BLOCK_SIZE !== 0) throw new Error(`Bad CT: ${ct.length}`);
-  const { sbox, invSbox } = ensureSboxes();
-  const rk = expandKey256(key, sbox);
+export function padUtf8ToBytes(v: string, len: number): Uint8Array {
+  const out = new Uint8Array(len);
+  out.set(utf8ToBytes(v).subarray(0, len), 0);
+  return out;
+}
+
+export function base64UrlToBytes(input: string): Uint8Array {
+  const cl = input.trim().replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  if (!cl) return new Uint8Array(0);
+  const p = cl + "=".repeat((4 - (cl.length % 4)) % 4);
+  const out: number[] = [];
+  for (let i = 0; i < p.length; i += 4) {
+    const c2 = p[i + 2] ?? "=";
+    const c3 = p[i + 3] ?? "=";
+    const v0 = B64.indexOf(p[i] ?? "=");
+    const v1 = B64.indexOf(p[i + 1] ?? "=");
+    const v2 = c2 === "=" ? -1 : B64.indexOf(c2);
+    const v3 = c3 === "=" ? -1 : B64.indexOf(c3);
+    if (v0 < 0 || v1 < 0 || (c2 !== "=" && v2 < 0) || (c3 !== "=" && v3 < 0)) throw new Error("Bad B64");
+    const n = (v0 << 18) | (v1 << 12) | ((v2 < 0 ? 0 : v2) << 6) | (v3 < 0 ? 0 : v3);
+    out.push((n >> 16) & 255);
+    if (v2 >= 0) out.push((n >> 8) & 255);
+    if (v3 >= 0) out.push(n & 255);
+  }
+  return Uint8Array.from(out);
+}
+
+export function pkcs7Pad(d: Uint8Array, bs = BLK): Uint8Array {
+  const pl = bs - (d.length % bs);
+  const out = new Uint8Array(d.length + pl);
+  out.set(d, 0);
+  out.fill(pl, d.length);
+  return out;
+}
+
+export function pkcs7Unpad(d: Uint8Array): Uint8Array {
+  if (!d.length || d.length % BLK) throw new Error("Bad pad");
+  const pl = d[d.length - 1] ?? 0;
+  if (pl < 1 || pl > BLK || pl > d.length) throw new Error("Bad PKCS7");
+  for (let i = d.length - pl; i < d.length; i += 1) if (d[i] !== pl) throw new Error("Bad PKCS7");
+  return d.subarray(0, d.length - pl);
+}
+
+export function aes256CbcEncrypt(pt: Uint8Array, key: Uint8Array, iv: Uint8Array): Uint8Array {
+  if (iv.length !== BLK) throw new Error(`Bad IV:${iv.length}`);
+  const { s } = sboxes();
+  const rk = expKey(key, s);
+  const pd = pkcs7Pad(pt, BLK);
+  const out = new Uint8Array(pd.length);
+  const pv = new Uint8Array(iv);
+  const bl = new Uint8Array(BLK);
+  for (let o = 0; o < pd.length; o += BLK) {
+    for (let i = 0; i < BLK; i += 1) bl[i] = (pd[o + i] ?? 0) ^ (pv[i] ?? 0);
+    ark(bl, rk, 0);
+    for (let r = 1; r < ROUNDS; r += 1) { sub(bl, s); sh(bl, false); mix(bl, 2, 3, 1, 1); ark(bl, rk, r); }
+    sub(bl, s); sh(bl, false); ark(bl, rk, ROUNDS);
+    out.set(bl, o);
+    pv.set(bl, 0);
+  }
+  return out;
+}
+
+export function aes256CbcDecrypt(ct: Uint8Array, key: Uint8Array, iv: Uint8Array): Uint8Array {
+  if (iv.length !== BLK || !ct.length || ct.length % BLK) throw new Error("Bad CT/IV");
+  const { s, i: inv } = sboxes();
+  const rk = expKey(key, s);
   const out = new Uint8Array(ct.length);
-  const prev = new Uint8Array(iv);
-  const blk = new Uint8Array(AES_BLOCK_SIZE);
-  for (let off = 0; off < ct.length; off += AES_BLOCK_SIZE) {
-    const slice = ct.subarray(off, off + AES_BLOCK_SIZE);
-    blk.set(slice, 0);
-    decryptBlock(blk, rk, invSbox);
-    for (let i = 0; i < AES_BLOCK_SIZE; i += 1) out[off + i] = (blk[i] ?? 0) ^ (prev[i] ?? 0);
-    prev.set(slice, 0);
+  const pv = new Uint8Array(iv);
+  const bl = new Uint8Array(BLK);
+  for (let o = 0; o < ct.length; o += BLK) {
+    const sl = ct.subarray(o, o + BLK);
+    bl.set(sl, 0);
+    ark(bl, rk, ROUNDS);
+    for (let r = ROUNDS - 1; r >= 1; r -= 1) { sh(bl, true); sub(bl, inv); ark(bl, rk, r); mix(bl, 14, 11, 13, 9); }
+    sh(bl, true); sub(bl, inv); ark(bl, rk, 0);
+    for (let i = 0; i < BLK; i += 1) out[o + i] = (bl[i] ?? 0) ^ (pv[i] ?? 0);
+    pv.set(sl, 0);
   }
   return pkcs7Unpad(out);
 }
 
-export function decryptAes256CbcUtf8(
-  base64UrlCiphertext: string,
-  keyString: string,
-  ivString: string
-): string {
-  const cipher = base64UrlToBytes(base64UrlCiphertext);
-  const key = padUtf8ToBytes(keyString, AES256_KEY_SIZE);
-  const iv = padUtf8ToBytes(ivString, AES_BLOCK_SIZE);
-  return bytesToUtf8(aes256CbcDecrypt(cipher, key, iv));
+export function decryptAes256CbcUtf8(b64: string, k: string, iv: string): string {
+  return bytesToUtf8(aes256CbcDecrypt(base64UrlToBytes(b64), padUtf8ToBytes(k, KEY_SZ), padUtf8ToBytes(iv, BLK)));
 }

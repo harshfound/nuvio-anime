@@ -1,182 +1,104 @@
 /**
- * Zero-dependency HTML entity decoder and targeted, non-backtracking extractors.
- * Keeps bundle size tiny and avoids bundling any DOM parser.
+ * Zero-dependency HTML entity decoder and linear, non-backtracking extractors.
  */
 
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: " ",
-};
+const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+const isTagBnd = (c: string | undefined): boolean => c === " " || c === "\t" || c === "\n" || c === "\r" || c === ">" || c === "/";
 
-export function decodeHtmlEntities(input: string): string {
-  if (!input || input.indexOf("&") < 0) return input;
-  return input.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (match, entity: string) => {
-    if (entity.startsWith("#x") || entity.startsWith("#X")) {
-      const code = Number.parseInt(entity.slice(2), 16);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : match;
+function findClose(s: string, start: number): number {
+  let q: string | null = null;
+  for (let i = start; i < s.length; i += 1) {
+    const c = s[i];
+    if (q) { if (c === q) q = null; }
+    else if (c === '"' || c === "'") q = c;
+    else if (c === ">") return i;
+  }
+  return -1;
+}
+
+export function decodeHtmlEntities(inp: string): string {
+  if (!inp || inp.indexOf("&") < 0) return inp;
+  return inp.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+    const l = e.toLowerCase();
+    if (l[0] === "#") {
+      const cp = l[1] === "x" ? Number.parseInt(l.slice(2), 16) : Number.parseInt(l.slice(1), 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
     }
-    if (entity.startsWith("#")) {
-      const code = Number.parseInt(entity.slice(1), 10);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : match;
-    }
-    const named = NAMED_ENTITIES[entity.toLowerCase()];
-    return named !== undefined ? named : match;
+    return NAMED[l] ?? m;
   });
 }
 
-export function stripHtmlTags(input: string): string {
+export function stripHtmlTags(inp: string): string {
   let out = "";
   let inTag = false;
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    if (ch === "<") {
-      inTag = true;
-    } else if (ch === ">") {
-      inTag = false;
-    } else if (!inTag && ch !== undefined) {
-      out += ch;
-    }
+  for (let i = 0; i < inp.length; i += 1) {
+    const c = inp[i];
+    if (c === "<") inTag = true;
+    else if (c === ">") inTag = false;
+    else if (!inTag && c !== undefined) out += c;
   }
   return out;
 }
 
-/**
- * Extracts an attribute value from a single HTML opening tag using linear scanning.
- */
-export function extractAttr(tag: string, attrName: string): string | null {
-  const lowerTag = tag.toLowerCase();
-  const target = attrName.toLowerCase();
-  let pos = 0;
-
-  while (pos < lowerTag.length) {
-    const idx = lowerTag.indexOf(target, pos);
-    if (idx < 0) return null;
-
-    const prev = idx > 0 ? lowerTag[idx - 1] : " ";
-    if (prev !== " " && prev !== "\t" && prev !== "\n" && prev !== "\r" && prev !== "<") {
-      pos = idx + target.length;
-      continue;
+export function extractAttr(tag: string, name: string): string | null {
+  const lt = tag.toLowerCase();
+  const tg = name.toLowerCase();
+  for (let p = 0; p < lt.length;) {
+    const i = lt.indexOf(tg, p);
+    if (i < 0) return null;
+    const pv = i > 0 ? lt[i - 1] : " ";
+    if (pv !== " " && pv !== "\t" && pv !== "\n" && pv !== "\r" && pv !== "<") { p = i + tg.length; continue; }
+    let c = i + tg.length;
+    while (c < tag.length && (tag[c] === " " || tag[c] === "\t")) c += 1;
+    if (tag[c] !== "=") { p = c; continue; }
+    c += 1;
+    while (c < tag.length && (tag[c] === " " || tag[c] === "\t")) c += 1;
+    const q = tag[c];
+    if (q === '"' || q === "'") {
+      const e = tag.indexOf(q, c + 1);
+      return e < 0 ? null : decodeHtmlEntities(tag.slice(c + 1, e));
     }
-
-    let cursor = idx + target.length;
-    while (cursor < tag.length && (tag[cursor] === " " || tag[cursor] === "\t")) {
-      cursor += 1;
-    }
-    if (tag[cursor] !== "=") {
-      pos = cursor;
-      continue;
-    }
-    cursor += 1;
-    while (cursor < tag.length && (tag[cursor] === " " || tag[cursor] === "\t")) {
-      cursor += 1;
-    }
-
-    const quote = tag[cursor];
-    if (quote === '"' || quote === "'") {
-      const end = tag.indexOf(quote, cursor + 1);
-      if (end < 0) return null;
-      return decodeHtmlEntities(tag.slice(cursor + 1, end));
-    }
-
-    let end = cursor;
-    while (end < tag.length) {
-      const c = tag[end];
-      if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === ">") break;
-      end += 1;
-    }
-    return decodeHtmlEntities(tag.slice(cursor, end));
+    let e = c;
+    while (e < tag.length && !isTagBnd(tag[e])) e += 1;
+    return decodeHtmlEntities(tag.slice(c, e));
   }
-
   return null;
 }
 
-/**
- * Linearly extracts every opening tag matching `tagName` (e.g. "astro-island", "a").
- */
-export function extractOpeningTags(html: string, tagName: string): string[] {
-  const needle = `<${tagName.toLowerCase()}`;
-  const lower = html.toLowerCase();
-  const tags: string[] = [];
-  let pos = 0;
-
-  while (pos < lower.length) {
-    const start = lower.indexOf(needle, pos);
-    if (start < 0) break;
-    const afterName = lower[start + needle.length];
-    if (
-      afterName !== " " &&
-      afterName !== "\t" &&
-      afterName !== "\n" &&
-      afterName !== "\r" &&
-      afterName !== ">" &&
-      afterName !== "/"
-    ) {
-      pos = start + needle.length;
-      continue;
-    }
-
-    let cursor = start + needle.length;
-    let inQuote: string | null = null;
-    while (cursor < html.length) {
-      const ch = html[cursor];
-      if (inQuote) {
-        if (ch === inQuote) inQuote = null;
-      } else if (ch === '"' || ch === "'") {
-        inQuote = ch;
-      } else if (ch === ">") {
-        tags.push(html.slice(start, cursor + 1));
-        cursor += 1;
-        break;
-      }
-      cursor += 1;
-    }
-    pos = cursor;
+export function extractOpeningTags(html: string, name: string): string[] {
+  const nd = `<${name.toLowerCase()}`;
+  const low = html.toLowerCase();
+  const out: string[] = [];
+  for (let p = 0; p < low.length;) {
+    const s = low.indexOf(nd, p);
+    if (s < 0) break;
+    if (!isTagBnd(low[s + nd.length])) { p = s + nd.length; continue; }
+    const e = findClose(html, s + nd.length);
+    if (e < 0) break;
+    out.push(html.slice(s, e + 1));
+    p = e + 1;
   }
-
-  return tags;
+  return out;
 }
 
-/**
- * Extracts a balanced JSON/JS array literal starting at the first `[` after `key`.
- */
-export function extractBalancedArray(source: string, key: string): string | null {
-  const keyIdx = source.indexOf(key);
-  if (keyIdx < 0) return null;
-  const openIdx = source.indexOf("[", keyIdx + key.length);
-  if (openIdx < 0) return null;
-
-  let depth = 0;
-  let inStr: string | null = null;
-  let escaped = false;
-
-  for (let i = openIdx; i < source.length; i += 1) {
-    const ch = source[i];
-    if (inStr) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === inStr) {
-        inStr = null;
-      }
+export function extractBalancedArray(src: string, key: string): string | null {
+  const ki = src.indexOf(key);
+  const oi = ki >= 0 ? src.indexOf("[", ki + key.length) : -1;
+  if (oi < 0) return null;
+  let d = 0;
+  let q: string | null = null;
+  let esc = false;
+  for (let i = oi; i < src.length; i += 1) {
+    const c = src[i];
+    if (q) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === q) q = null;
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      inStr = ch;
-    } else if (ch === "[") {
-      depth += 1;
-    } else if (ch === "]") {
-      depth -= 1;
-      if (depth === 0) return source.slice(openIdx, i + 1);
-    }
+    if (c === '"' || c === "'") q = c;
+    else if (c === "[") d += 1;
+    else if (c === "]" && --d === 0) return src.slice(oi, i + 1);
   }
   return null;
 }
@@ -186,104 +108,49 @@ export interface HtmlElementMatch {
   readonly innerHtml: string;
 }
 
-/**
- * Linearly extracts balanced `<tagName ...>...</tagName>` elements.
- * Supports nested tags of the same name without backtracking regexes.
- */
-export function extractElements(html: string, tagName: string): HtmlElementMatch[] {
-  const lower = html.toLowerCase();
-  const name = tagName.toLowerCase();
-  const openNeedle = `<${name}`;
-  const closeNeedle = `</${name}`;
+export function extractElements(html: string, name: string): HtmlElementMatch[] {
+  const low = html.toLowerCase();
+  const n = name.toLowerCase();
+  const oNd = `<${n}`;
+  const cNd = `</${n}`;
   const out: HtmlElementMatch[] = [];
-  let pos = 0;
-
-  while (pos < lower.length) {
-    const start = lower.indexOf(openNeedle, pos);
-    if (start < 0) break;
-    const afterOpen = lower[start + openNeedle.length];
-    if (
-      afterOpen !== " " &&
-      afterOpen !== "\t" &&
-      afterOpen !== "\n" &&
-      afterOpen !== "\r" &&
-      afterOpen !== ">" &&
-      afterOpen !== "/"
-    ) {
-      pos = start + openNeedle.length;
-      continue;
-    }
-
-    const openEnd = findTagClose(html, start + openNeedle.length);
-    if (openEnd < 0) break;
-    const tag = html.slice(start, openEnd + 1);
-    if (tag.endsWith("/>")) {
-      out.push({ tag, innerHtml: "" });
-      pos = openEnd + 1;
-      continue;
-    }
-
-    let depth = 1;
-    let cursor = openEnd + 1;
-    let contentEnd = -1;
-    while (cursor < lower.length && depth > 0) {
-      const nextOpen = lower.indexOf(openNeedle, cursor);
-      const nextClose = lower.indexOf(closeNeedle, cursor);
-      if (nextClose < 0) break;
-
-      if (nextOpen >= 0 && nextOpen < nextClose) {
-        const ch = lower[nextOpen + openNeedle.length];
-        if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === ">" || ch === "/") {
-          const nestedEnd = findTagClose(html, nextOpen + openNeedle.length);
-          if (nestedEnd < 0) break;
-          if (!html.slice(nextOpen, nestedEnd + 1).endsWith("/>")) {
-            depth += 1;
-          }
-          cursor = nestedEnd + 1;
+  for (let p = 0; p < low.length;) {
+    const s = low.indexOf(oNd, p);
+    if (s < 0) break;
+    if (!isTagBnd(low[s + oNd.length])) { p = s + oNd.length; continue; }
+    const oe = findClose(html, s + oNd.length);
+    if (oe < 0) break;
+    const tag = html.slice(s, oe + 1);
+    if (tag.endsWith("/>")) { out.push({ tag, innerHtml: "" }); p = oe + 1; continue; }
+    let d = 1;
+    let cur = oe + 1;
+    let end = -1;
+    while (cur < low.length && d > 0) {
+      const no = low.indexOf(oNd, cur);
+      const nc = low.indexOf(cNd, cur);
+      if (nc < 0) break;
+      if (no >= 0 && no < nc) {
+        if (isTagBnd(low[no + oNd.length])) {
+          const ne = findClose(html, no + oNd.length);
+          if (ne < 0) break;
+          if (!html.slice(no, ne + 1).endsWith("/>")) d += 1;
+          cur = ne + 1;
           continue;
         }
-        cursor = nextOpen + openNeedle.length;
+        cur = no + oNd.length;
         continue;
       }
-
-      const closeChar = lower[nextClose + closeNeedle.length];
-      if (closeChar === ">" || closeChar === " " || closeChar === "\t" || closeChar === "\n" || closeChar === "\r") {
-        depth -= 1;
-        const closeTagEnd = lower.indexOf(">", nextClose + closeNeedle.length);
-        if (closeTagEnd < 0) break;
-        if (depth === 0) {
-          contentEnd = nextClose;
-          pos = closeTagEnd + 1;
-          break;
-        }
-        cursor = closeTagEnd + 1;
+      if (isTagBnd(low[nc + cNd.length])) {
+        const ce = low.indexOf(">", nc + cNd.length);
+        if (ce < 0) break;
+        if (--d === 0) { end = nc; p = ce + 1; break; }
+        cur = ce + 1;
         continue;
       }
-      cursor = nextClose + closeNeedle.length;
+      cur = nc + cNd.length;
     }
-
-    if (contentEnd >= 0) {
-      out.push({ tag, innerHtml: html.slice(openEnd + 1, contentEnd) });
-    } else {
-      pos = openEnd + 1;
-    }
+    if (end >= 0) out.push({ tag, innerHtml: html.slice(oe + 1, end) });
+    else p = oe + 1;
   }
-
   return out;
 }
-
-function findTagClose(html: string, start: number): number {
-  let inQuote: string | null = null;
-  for (let i = start; i < html.length; i += 1) {
-    const ch = html[i];
-    if (inQuote) {
-      if (ch === inQuote) inQuote = null;
-    } else if (ch === '"' || ch === "'") {
-      inQuote = ch;
-    } else if (ch === ">") {
-      return i;
-    }
-  }
-  return -1;
-}
-
