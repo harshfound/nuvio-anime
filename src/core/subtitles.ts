@@ -1,36 +1,32 @@
 /**
- * Canonical subtitle normalizer for NuvioMobile KMP / Media3 / Stremio.
- *
- * Emits both `lang` and `label` as clean human language names (e.g. "English",
- * "Spanish (LA)", "Portuguese (BR)") so track pickers never fall back to "Unknown".
+ * Lossless subtitle normalizer for NuvioMobile KMP / Media3 / Stremio.
+ * Preserves all upstream qualifiers (AI, Forced, SDH, CC, Signs & Songs, Full, regions, numbers).
  */
 
+import { decodeHtmlEntities } from "./html-utils";
 import { isHttpUrl } from "./http";
 import type { NuvioSubtitle } from "./types";
 
-/** Compact "code:Name:alias1 alias2|..." table (parsed lazily, zero top-level allocation). */
 const LANG_DATA =
   "en:English:eng|es:Spanish:spa castilian espanol|pt:Portuguese:por portugues|ar:Arabic:ara|fr:French:fre fra francais|de:German:ger deu deutsch|it:Italian:ita italiano|ru:Russian:rus|id:Indonesian:ind bahasa|ja:Japanese:jpn nihongo|ko:Korean:kor|zh:Chinese:chi zho mandarin|hi:Hindi:hin|tr:Turkish:tur turkce|vi:Vietnamese:vie|th:Thai:tha|pl:Polish:pol polski|nl:Dutch:dut nld nederlands|cs:Czech:cze ces|ro:Romanian:rum ron|hu:Hungarian:hun|sv:Swedish:swe|fi:Finnish:fin|da:Danish:dan|no:Norwegian:nor nob nno|he:Hebrew:heb|ms:Malay:may msa|uk:Ukrainian:ukr|el:Greek:gre ell|bg:Bulgarian:bul|fil:Filipino:tl tagalog|fa:Persian:per fas farsi|ca:Catalan:cat|hr:Croatian:hrv|sk:Slovak:slo slk|sl:Slovenian:slv|sr:Serbian:srp|bn:Bengali:ben|ta:Tamil:tam|te:Telugu:tel|ur:Urdu:urd";
 
-let lookupMap: Map<string, readonly [string, string]> | null = null;
-function getLookup(): Map<string, readonly [string, string]> {
-  if (lookupMap) return lookupMap;
-  const map = new Map<string, readonly [string, string]>();
+let mapCache: Map<string, readonly [string, string]> | null = null;
+function lookup(): Map<string, readonly [string, string]> {
+  if (mapCache) return mapCache;
+  const m = new Map<string, readonly [string, string]>();
   for (const row of LANG_DATA.split("|")) {
-    const [code, name, extra] = row.split(":");
-    if (!code || !name) continue;
-    const pair: readonly [string, string] = [code, name];
-    map.set(code, pair);
-    map.set(name.toLowerCase(), pair);
-    if (extra) {
-      for (const alias of extra.split(" ")) map.set(alias, pair);
-    }
+    const [c, n, ex] = row.split(":");
+    if (!c || !n) continue;
+    const p: readonly [string, string] = [c, n];
+    m.set(c, p);
+    m.set(n.toLowerCase(), p);
+    if (ex) for (const a of ex.split(" ")) m.set(a, p);
   }
-  lookupMap = map;
-  return map;
+  return (mapCache = m);
 }
 
-const GARBAGE_RE = /\b(?:thumb|thumbnail|thumbnails|sprite|sprites|preview|chapter|chapters|metadata)\b/i;
+const GARBAGE_RE = /\b(?:thumbnails?|sprites?|preview|chapters?|metadata)\b/i;
+const UP_TOK_RE = /^(?:ai|cc|sdh|br|pt|la|es|eu|ca|us|uk|au|jp|cn|tw|hk)$/i;
 
 export interface RawSubtitleTrack {
   readonly url: string;
@@ -43,110 +39,125 @@ export interface NormalizedLanguage {
   readonly code: string;
   readonly label: string;
   readonly isEnglish: boolean;
-  readonly isVariant: boolean;
+  readonly variantRank: number;
+}
+
+export function isPreferredSubtitleLang(val: string, prefCode = "en"): boolean {
+  const pref = prefCode.trim().toLowerCase().split("-")[0] || "en";
+  const c = val.trim().toLowerCase();
+  if (!c) return false;
+  if (pref === "en") return /^(?:en|eng|english)(?:[-_\s(]|$)/.test(c);
+  const name = lookup().get(pref)?.[1]?.toLowerCase();
+  if (name && (c === name || c.startsWith(`${name} `) || c.startsWith(`${name}(`))) return true;
+  return c === pref || c.startsWith(`${pref}-`) || c.startsWith(`${pref} `);
 }
 
 export function isEnglishSubtitleLang(raw: string): boolean {
-  const clean = raw.trim().toLowerCase();
-  return /^(?:en|eng|english)(?:[-_\s(]|$)/.test(clean);
+  return isPreferredSubtitleLang(raw, "en");
+}
+
+function titleCase(s: string): string {
+  return s.replace(/_/g, " ").replace(/\s+/g, " ").trim().split(" ").map((t) =>
+    !t ? t : UP_TOK_RE.test(t) ? t.toUpperCase() : /^[a-z]/.test(t) && t.length > 2 ? t.charAt(0).toUpperCase() + t.slice(1) : t
+  ).join(" ");
+}
+
+function rankVariant(lbl: string): number {
+  const l = lbl.toLowerCase();
+  if (/\b(?:full|default)\b/.test(l)) return 0;
+  if (/\b(?:cc|sdh)\b/.test(l)) return 2;
+  if (/\bsigns?\b|\bsongs?\b/.test(l)) return 3;
+  if (/\bforced\b/.test(l)) return 4;
+  if (/\bai\b/.test(l)) return 5;
+  return !lbl.includes("(") && !/\b\d+$/.test(l) ? 1 : 6;
+}
+
+function normQual(code: string, raw: string): string {
+  const q = raw.replace(/^[-–:\s]+|[-–:\s]+$/g, "").trim();
+  const l = q.toLowerCase();
+  if (!q || l === "us") return "";
+  if (code === "pt") return l === "br" || l.includes("brazil") ? "BR" : l === "pt" || l === "eu" || l.includes("europe") ? "PT" : titleCase(q);
+  if (code === "es") return l === "419" || l.includes("latin") || l === "la" || l.includes("latam") ? "LA" : l === "es" || l.includes("spain") || l.includes("castilian") ? "ES" : l.includes("europe") ? "European" : titleCase(q);
+  if (code === "zh") return /tw|hk|hant|traditional/.test(l) ? "Trad" : /cn|sg|hans|simplified/.test(l) ? "Simp" : titleCase(q);
+  if (code === "fr" && (l === "ca" || l.includes("canad"))) return "CA";
+  if (l === "sdh" || l === "cc" || l === "ai") return l.toUpperCase();
+  if (l === "hearing impaired") return "CC";
+  if (l === "forced" || l === "full") return titleCase(l);
+  if (/^signs?(?:\s*(?:&|and)\s*songs?)?$/.test(l)) return l.includes("song") ? "Signs & Songs" : "Signs";
+  return titleCase(q);
 }
 
 export function normalizeSubtitleLanguage(rawInput: string | null | undefined): NormalizedLanguage | null {
-  const original = (rawInput ?? "").trim().replace(/\s+/g, " ");
-  if (!original) return null;
-  const low = original.toLowerCase();
-  if (low === "und" || low === "unknown" || low === "none" || GARBAGE_RE.test(low)) return null;
+  const orig = decodeHtmlEntities(rawInput ?? "").replace(/_/g, " ").replace(/\s+/g, " ").replace(/\(\s*-\s*/g, "(").trim();
+  const low = orig.toLowerCase();
+  if (!orig || low === "und" || low === "unknown" || low === "none" || GARBAGE_RE.test(low)) return null;
 
-  const map = getLookup();
-  const norm = low.replace(/_/g, "-");
-  let pair = map.get(norm);
-  let suffix = "";
-
+  const map = lookup();
+  const ded = orig.replace(/^([a-z]+)\s*[-–(]+\s*\1\s*\(([^)]+)\)\s*\)?$/i, "$1 ($2)");
+  const norm = ded.toLowerCase().replace(/_/g, "-");
+  const head = /^([a-z]{2,12})(?:[\s\-:(/]|$)/.exec(norm)?.[1] ?? "";
+  let pair = map.get(norm) ?? map.get(head);
+  if (!pair && head.length >= 6) {
+    for (const [a, c] of map.entries()) if (a.length >= 7 && a.startsWith(head)) { pair = c; break; }
+  }
   if (!pair) {
-    const headMatch = /^([a-z]{2,12})(?:[\s\-:(/]|$)/.exec(norm);
-    const head = headMatch?.[1] ?? "";
-    pair = map.get(head);
-    if (!pair && head.length >= 6) {
-      // Handle rare truncated upstream tokens like "portugue"
-      for (const [alias, candidate] of map.entries()) {
-        if (alias.length >= 7 && alias.startsWith(head)) {
-          pair = candidate;
-          break;
-        }
-      }
-    }
-    if (!pair) return null;
+    const clean = titleCase(ded);
+    return { code: clean.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 6) || "sub", label: clean, isEnglish: false, variantRank: rankVariant(clean) };
   }
 
-  const [code, baseName] = pair;
-
-  // Preserve concise, meaningful regional or accessibility suffixes
-  const rules: readonly (readonly [string, RegExp, string])[] = [
-    ["pt", /\bbr\b|brazil/i, " (BR)"],
-    ["pt", /\bpt-pt\b|european/i, " (PT)"],
-    ["es", /\b419\b|latin|latam|\bla\b/i, " (LA)"],
-    ["es", /\bes-es\b|\bspain\b|castilian/i, " (ES)"],
-    ["zh", /tw|hk|hant|traditional/i, " (Trad)"],
-    ["zh", /cn|sg|hans|simplified/i, " (Simp)"],
-    ["fr", /\bca\b|canadian/i, " (CA)"],
-    ["*", /\b(?:cc|sdh|hearing)\b/i, " (CC)"],
-    ["en", /\b(?:forced|signs?|songs?)\b/i, " (Signs)"],
-  ];
-  for (const [rc, re, label] of rules) {
-    if ((rc === "*" || rc === code) && re.test(norm)) {
-      suffix = label;
-      break;
+  const [code, base] = pair;
+  const rem = ded.slice(head.length).trim();
+  const quals: string[] = [];
+  let left = rem;
+  let m: RegExpExecArray | null;
+  const pr = /\(([^)]+)\)/g;
+  while ((m = pr.exec(rem)) !== null) {
+    const q = normQual(code, m[1] ?? "");
+    if (q && !quals.includes(q)) quals.push(q);
+    left = left.replace(m[0], " ");
+  }
+  left = left.replace(/^[\s\-–:/,]+|[\s\-–:/,]+$/g, "").trim();
+  let num = "";
+  if (left) {
+    if (/^\d{1,2}$/.test(left)) num = ` ${left}`;
+    else {
+      const tn = /^(.*?)\s+(\d{1,2})$/.exec(left);
+      const q = normQual(code, tn?.[1] ?? left);
+      if (q && !quals.includes(q)) quals.push(q);
+      if (tn?.[2]) num = ` ${tn[2]}`;
     }
   }
-
-  return {
-    code,
-    label: `${baseName}${suffix}`,
-    isEnglish: code === "en",
-    isVariant: suffix.length > 0,
-  };
+  const label = `${base}${quals.length ? ` (${quals.join(", ")})` : ""}${num}`;
+  return { code, label, isEnglish: code === "en", variantRank: rankVariant(label) };
 }
 
-function subSortRank(info: NormalizedLanguage): number {
-  if (info.isEnglish) return info.isVariant ? 1 : 0;
-  return 2;
-}
+export function normalizeSubtitles(tracks: readonly RawSubtitleTrack[] | undefined, prefLang = "en"): NuvioSubtitle[] {
+  if (!tracks?.length) return [];
+  const seen = new Set<string>();
+  const rows: { url: string; label: string; code: string; pref: boolean; rank: number }[] = [];
 
-export function normalizeSubtitles(tracks: readonly RawSubtitleTrack[] | undefined): NuvioSubtitle[] {
-  if (!tracks || tracks.length === 0) return [];
-  const seenUrls = new Set<string>();
-  const rows: { sub: NuvioSubtitle; rank: number; code: string }[] = [];
-
-  for (const track of tracks) {
-    if (!track) continue;
-    const kind = (track.kind ?? "").trim().toLowerCase();
-    if (kind && kind !== "captions" && kind !== "subtitles" && kind !== "sub") continue;
-    const url = track.url.trim();
-    if (!isHttpUrl(url) || GARBAGE_RE.test(url)) continue;
-
-    const urlKey = url.replace(/\/+$/, "");
-    if (seenUrls.has(urlKey)) continue;
-
-    // Prefer richer descriptive label when available, fall back to lang
-    const info =
-      normalizeSubtitleLanguage(track.label) ??
-      normalizeSubtitleLanguage(track.lang);
-    if (!info) continue;
-
-    seenUrls.add(urlKey);
-    rows.push({
-      sub: { id: "", url, lang: info.label, label: info.label },
-      rank: subSortRank(info),
-      code: info.code,
-    });
+  for (const t of tracks) {
+    if (!t) continue;
+    const k = (t.kind ?? "").trim().toLowerCase();
+    if (k && k !== "captions" && k !== "subtitles" && k !== "sub") continue;
+    const url = t.url.trim();
+    const uk = url.replace(/\/+$/, "");
+    if (!isHttpUrl(url) || GARBAGE_RE.test(url) || seen.has(uk)) continue;
+    seen.add(uk);
+    const info = normalizeSubtitleLanguage(t.label) ?? normalizeSubtitleLanguage(t.lang) ?? { code: "sub", label: "Subtitle", isEnglish: false, variantRank: 6 };
+    rows.push({ url, label: info.label, code: info.code, pref: isPreferredSubtitleLang(info.label, prefLang), rank: info.variantRank });
   }
 
-  rows.sort((a, b) => a.rank - b.rank || a.sub.lang.localeCompare(b.sub.lang));
-
-  return rows.map((row, idx) => ({
-    id: `${row.code}-${idx}`,
-    url: row.sub.url,
-    lang: row.sub.lang,
-    label: row.sub.label,
-  }));
+  rows.sort((a, b) => a.pref !== b.pref ? (a.pref ? -1 : 1) : a.pref && a.rank !== b.rank ? a.rank - b.rank : a.label.localeCompare(b.label) || a.url.localeCompare(b.url));
+  const used = new Set<string>();
+  return rows.map((r, i) => {
+    let lbl = r.label;
+    if (used.has(lbl.toLowerCase())) {
+      let n = 2;
+      while (used.has(`${r.label} ${n}`.toLowerCase())) n += 1;
+      lbl = `${r.label} ${n}`;
+    }
+    used.add(lbl.toLowerCase());
+    return { id: `${r.code}-${i}`, url: r.url, lang: lbl, label: lbl };
+  });
 }

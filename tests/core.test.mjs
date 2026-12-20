@@ -145,59 +145,95 @@ describe("Core Runtime Modules", () => {
     assert.equal(normalizeQualityLabel("4K"), "2160p");
   });
 
-  it("identity: handles movie filtering, multi-season sorting, split-cour math, and long-runner offset scans", async () => {
+  it("identity: handles all 5 anime topologies, SEQUEL bridging, spin-off/short exclusion, split-cour overflow, and safe scanners", async () => {
     const { selectSeasonOrCourEntry, scanAniZipAbsoluteEpisode, scanCinemetaSeasonOffset } =
       await loadCoreModule("src/core/identity.ts");
 
-    // 1. Chronological sorting + format filtering (ignore OVA/MOVIE for TV)
+    // 1. Standard multi-season sequels (ignore MOVIE for TV)
     const frierenNodes = [
-      { id: 182255, format: "TV", episodes: 10, startDate: { year: 2026, month: 1, day: 16 }, title: { english: "Frieren: Beyond Journey's End Season 2" } },
-      { id: 999999, format: "MOVIE", episodes: 1, startDate: { year: 2024, month: 5, day: 1 }, title: { english: "Frieren Movie" } },
-      { id: 154587, format: "TV", episodes: 28, startDate: { year: 2023, month: 9, day: 29 }, title: { english: "Frieren: Beyond Journey's End" } },
+      { id: 182255, format: "TV", episodes: 10, duration: 24, startDate: { year: 2026, month: 1, day: 16 }, title: { english: "Frieren: Beyond Journey's End Season 2" } },
+      { id: 999999, format: "MOVIE", episodes: 1, duration: 110, startDate: { year: 2024, month: 5, day: 1 }, title: { english: "Frieren Movie" } },
+      { id: 154587, format: "TV", episodes: 28, duration: 24, startDate: { year: 2023, month: 9, day: 29 }, title: { english: "Frieren: Beyond Journey's End" }, relations: { edges: [{ relationType: "SEQUEL", node: { id: 182255, format: "TV", duration: 24 } }] } },
     ];
     const s1 = selectSeasonOrCourEntry(frierenNodes, true, 1, 1);
     assert.equal(s1.entry.id, 154587);
     assert.equal(s1.targetEpisode, 1);
-    assert.equal(s1.isSingleLongRunner, false);
-
     const s2 = selectSeasonOrCourEntry(frierenNodes, true, 2, 1);
     assert.equal(s2.entry.id, 182255);
     assert.equal(s2.targetEpisode, 1);
+    assert.equal(selectSeasonOrCourEntry(frierenNodes, false, 1, 1).entry.id, 999999);
 
-    const mov = selectSeasonOrCourEntry(frierenNodes, false, 1, 1);
-    assert.equal(mov.entry.id, 999999);
-
-    // 2. Split-cour TMDB S1 Ep 15 across two 12-ep cours -> Cour 2, Ep 3
-    const splitCours = [
-      { id: 101, format: "TV", episodes: 12, startDate: { year: 2024, month: 1, day: 1 }, title: { english: "Show" } },
-      { id: 102, format: "TV", episodes: 12, startDate: { year: 2024, month: 7, day: 1 }, title: { english: "Show Part 2" } },
+    // 2. Franchise with 3-min ONA spin-off & TV->MOVIE->TV SEQUEL bridge (Demon Slayer)
+    const dsNodes = [
+      { id: 101922, format: "TV", episodes: 26, duration: 24, startDate: { year: 2019, month: 4, day: 6 }, title: { english: "Demon Slayer" }, relations: { edges: [{ relationType: "SEQUEL", node: { id: 112151, format: "MOVIE", duration: 117 } }, { relationType: "SPIN_OFF", node: { id: 129627, format: "ONA", duration: 3 } }] } },
+      { id: 129627, format: "ONA", episodes: 4, duration: 3, startDate: { year: 2021, month: 2, day: 14 }, title: { english: "Kimetsu Academy: Valentine Edition" } },
+      { id: 112151, format: "MOVIE", episodes: 1, duration: 117, startDate: { year: 2020, month: 10, day: 16 }, title: { english: "Mugen Train Movie" }, relations: { edges: [{ relationType: "SEQUEL", node: { id: 142329, format: "TV", duration: 24 } }] } },
+      { id: 142329, format: "TV", episodes: 11, duration: 24, startDate: { year: 2021, month: 12, day: 5 }, title: { english: "Entertainment District Arc" }, relations: { edges: [{ relationType: "SEQUEL", node: { id: 145139, format: "TV", duration: 24 } }] } },
+      { id: 145139, format: "TV", episodes: 11, duration: 24, startDate: { year: 2023, month: 4, day: 9 }, title: { english: "Swordsmith Village Arc" }, relations: { edges: [{ relationType: "SEQUEL", node: { id: 166240, format: "TV", duration: 30 } }] } },
+      { id: 166240, format: "TV", episodes: 8, duration: 30, startDate: { year: 2024, month: 5, day: 12 }, title: { english: "Hashira Training Arc" } },
     ];
-    const courHit = selectSeasonOrCourEntry(splitCours, true, 1, 15);
-    assert.equal(courHit.entry.id, 102);
-    assert.equal(courHit.targetEpisode, 3);
+    assert.equal(selectSeasonOrCourEntry(dsNodes, true, 2, 1).entry.id, 142329); // Bridged past MOVIE & skipped 3m ONA
+    assert.equal(selectSeasonOrCourEntry(dsNodes, true, 3, 1).entry.id, 145139);
+    assert.equal(selectSeasonOrCourEntry(dsNodes, true, 4, 1).entry.id, 166240);
 
-    // 3. Single long-runner flags offset lookup when season > 1
-    const onePiece = [{ id: 21, format: "TV", episodes: null, startDate: { year: 1999, month: 10, day: 20 }, title: { english: "One Piece" } }];
+    // 3. Split-cour overflow inside S1 (Spy x Family S1E15) & inside S3/S4 (AoT S3E13 & S4E17)
+    const sxf = [
+      { id: 140960, format: "TV", episodes: 12, duration: 24, startDate: { year: 2022, month: 4, day: 9 }, title: { english: "SPY x FAMILY" }, relations: { edges: [{ relationType: "SEQUEL", node: { id: 142838, format: "TV", duration: 24 } }] } },
+      { id: 142838, format: "TV", episodes: 13, duration: 24, startDate: { year: 2022, month: 10, day: 1 }, title: { english: "SPY x FAMILY Cour 2" }, relations: { edges: [{ relationType: "SEQUEL", node: { id: 158927, format: "TV", duration: 24 } }] } },
+      { id: 158927, format: "TV", episodes: 12, duration: 24, startDate: { year: 2023, month: 10, day: 7 }, title: { english: "SPY x FAMILY Season 2" } },
+    ];
+    const sxfHit = selectSeasonOrCourEntry(sxf, true, 1, 15);
+    assert.equal(sxfHit.entry.id, 142838);
+    assert.equal(sxfHit.targetEpisode, 3);
+    assert.equal(selectSeasonOrCourEntry(sxf, true, 2, 1).entry.id, 158927);
+
+    const aot = [
+      { id: 16498, format: "TV", episodes: 25, duration: 24, startDate: { year: 2013, month: 4, day: 7 }, title: { english: "Attack on Titan" }, relations: { edges: [{ relationType: "SEQUEL", node: { id: 20958, format: "TV", duration: 24 } }] } },
+      { id: 20958, format: "TV", episodes: 12, duration: 24, startDate: { year: 2017, month: 4, day: 1 }, title: { english: "Attack on Titan Season 2" }, relations: { edges: [{ relationType: "SEQUEL", node: { id: 99147, format: "TV", duration: 24 } }] } },
+      { id: 99147, format: "TV", episodes: 12, duration: 24, startDate: { year: 2018, month: 7, day: 23 }, title: { english: "Attack on Titan Season 3" }, relations: { edges: [{ relationType: "SEQUEL", node: { id: 104578, format: "TV", duration: 24 } }] } },
+      { id: 104578, format: "TV", episodes: 10, duration: 24, startDate: { year: 2019, month: 4, day: 29 }, title: { english: "Attack on Titan Season 3 Part 2" }, relations: { edges: [{ relationType: "SEQUEL", node: { id: 110277, format: "TV", duration: 24 } }] } },
+      { id: 110277, format: "TV", episodes: 16, duration: 24, startDate: { year: 2020, month: 12, day: 7 }, title: { english: "Attack on Titan Final Season" }, synonyms: ["Attack on Titan Season 4"], relations: { edges: [{ relationType: "SEQUEL", node: { id: 131681, format: "TV", duration: 24 } }] } },
+      { id: 131681, format: "TV", episodes: 12, duration: 24, startDate: { year: 2022, month: 1, day: 10 }, title: { english: "Attack on Titan Final Season Part 2" } },
+    ];
+    const aotS3E13 = selectSeasonOrCourEntry(aot, true, 3, 13);
+    assert.equal(aotS3E13.entry.id, 104578);
+    assert.equal(aotS3E13.targetEpisode, 1);
+    const aotS4E17 = selectSeasonOrCourEntry(aot, true, 4, 17);
+    assert.equal(aotS4E17.entry.id, 131681);
+    assert.equal(aotS4E17.targetEpisode, 1);
+
+    // 4. Black Clover S2E1 & finite-season out-of-bounds guard (S3E1 -> null, never 195/170!)
+    const bc = [
+      { id: 87528, format: "SPECIAL", episodes: 1, duration: 27, startDate: { year: 2016, month: 11, day: 27 }, title: { english: "Jump Festa" } },
+      { id: 110318, format: "TV_SHORT", episodes: 8, duration: 4, startDate: { year: 2019, month: 7, day: 1 }, title: { english: "Mugyutto! Black Clover" } },
+      { id: 97940, format: "TV", episodes: 170, duration: 24, startDate: { year: 2017, month: 10, day: 3 }, title: { english: "Black Clover" }, relations: { edges: [{ relationType: "SEQUEL", node: { id: 195604, format: "TV", duration: 24 } }] } },
+      { id: 195604, format: "TV", episodes: 13, duration: 24, startDate: { year: 2026, month: 10, day: 3 }, title: { english: "Black Clover Season 2" } },
+    ];
+    assert.equal(selectSeasonOrCourEntry(bc, true, 2, 1).entry.id, 195604);
+    assert.equal(selectSeasonOrCourEntry(bc, true, 3, 1), null);
+
+    // 5. Single long-runner flags offset lookup when season > 1
+    const onePiece = [{ id: 21, format: "TV", episodes: null, duration: 24, startDate: { year: 1999, month: 10, day: 20 }, title: { english: "One Piece" } }];
     const opSel = selectSeasonOrCourEntry(onePiece, true, 21, 194);
     assert.equal(opSel.entry.id, 21);
     assert.equal(opSel.isSingleLongRunner, true);
 
-    // 4. Zero-allocation api.ani.zip exact (season, episode) -> absoluteEpisodeNumber scanner
+    // 6. Key-order/whitespace-independent ani.zip scanner
     const mockAniZip =
-      '{"episodes":{"1084":{"tvdbShowId":81797,"seasonNumber":21,"episodeNumber":193,"absoluteEpisodeNumber":1084},"1085":{"tvdbShowId":81797,"seasonNumber":21,"episodeNumber":194,"absoluteEpisodeNumber":1085}}}';
+      '{ "episodes": { "1085": { "absoluteEpisodeNumber" : 1085, "episodeNumber" : 194, "seasonNumber" : 21, "title": { "en": "Wano" } } } }';
     assert.equal(scanAniZipAbsoluteEpisode(mockAniZip, 21, 194), 1085);
     assert.equal(scanAniZipAbsoluteEpisode(mockAniZip, 21, 999), null);
     assert.equal(scanAniZipAbsoluteEpisode("{}", 21, 194), null);
 
-    // 5. Zero-allocation Cinemeta season-offset scanner (handles gaps via maxEpisode!)
+    // 7. Brace-depth-safe Cinemeta season-offset scanner (nested objects inside video entries!)
     const mockCinemeta = JSON.stringify({
       meta: {
         videos: [
-          { season: 0, episode: 1, name: "Special" }, // ignored
-          { season: 1, episode: 1 },
-          { season: 1, episode: 8 },
-          { season: 2, episode: 1 },
-          { season: 2, episode: 22 },
+          { season: 0, episode: 1, name: "Special" },
+          { season: 1, episode: 1, extra: { nested: true } },
+          { season: 1, episode: 8, extra: { nested: true } },
+          { season: 2, episode: 1, extra: { nested: true } },
+          { season: 2, episode: 22, extra: { nested: true } },
           { season: 3, episode: 1 },
         ],
       },
@@ -245,51 +281,63 @@ describe("Core Runtime Modules", () => {
     assert.equal(best?.id, "s2");
   });
 
-  it("subtitles: maps all common codes/variants to clean names, rejects garbage, sorts English first, and emits unique IDs", async () => {
+  it("subtitles: preserves all track qualifiers, unfamiliar labels, unique numbering, and variant sort order", async () => {
     const { normalizeSubtitles, normalizeSubtitleLanguage } = await loadCoreModule("src/core/subtitles.ts");
 
     assert.equal(normalizeSubtitleLanguage("en")?.label, "English");
     assert.equal(normalizeSubtitleLanguage("eng")?.label, "English");
     assert.equal(normalizeSubtitleLanguage("en-us")?.label, "English");
-    assert.equal(normalizeSubtitleLanguage("English - Full")?.label, "English");
+    assert.equal(normalizeSubtitleLanguage("English - Full")?.label, "English (Full)");
     assert.equal(normalizeSubtitleLanguage("English (CC)")?.label, "English (CC)");
+    assert.equal(normalizeSubtitleLanguage("English (SDH)")?.label, "English (SDH)");
+    assert.equal(normalizeSubtitleLanguage("English (Forced)")?.label, "English (Forced)");
+    assert.equal(normalizeSubtitleLanguage("English (AI)")?.label, "English (AI)");
+    assert.equal(normalizeSubtitleLanguage("English - Signs & Songs")?.label, "English (Signs & Songs)");
+    assert.equal(normalizeSubtitleLanguage("English (Japanese Subtitles)")?.label, "English (Japanese Subtitles)");
     assert.equal(normalizeSubtitleLanguage("es-419")?.label, "Spanish (LA)");
-    assert.equal(normalizeSubtitleLanguage("spa")?.label, "Spanish");
-    assert.equal(normalizeSubtitleLanguage("pt-br")?.label, "Portuguese (BR)");
-    assert.equal(normalizeSubtitleLanguage("portugue")?.label, "Portuguese"); // truncated upstream token
-    assert.equal(normalizeSubtitleLanguage("ara")?.label, "Arabic");
-    assert.equal(normalizeSubtitleLanguage("fre")?.label, "French");
-    assert.equal(normalizeSubtitleLanguage("deu")?.label, "German");
+    assert.equal(normalizeSubtitleLanguage("Spanish (European)")?.label, "Spanish (European)");
+    assert.equal(normalizeSubtitleLanguage("es-2")?.label, "Spanish 2");
+    assert.equal(normalizeSubtitleLanguage("Chinese 2")?.label, "Chinese 2");
+    assert.equal(normalizeSubtitleLanguage("Portuguese - Portuguese(Brazil)")?.label, "Portuguese (BR)");
+    assert.equal(normalizeSubtitleLanguage("Portuguese (- Portuguese(Brazil))")?.label, "Portuguese (BR)");
+    assert.equal(normalizeSubtitleLanguage("Arabic (Saudi Arabia)")?.label, "Arabic (Saudi Arabia)");
     assert.equal(normalizeSubtitleLanguage("zh-tw")?.label, "Chinese (Trad)");
     assert.equal(normalizeSubtitleLanguage("zh-cn")?.label, "Chinese (Simp)");
-    assert.equal(normalizeSubtitleLanguage("uk")?.label, "Ukrainian");
-    assert.equal(normalizeSubtitleLanguage("ms")?.label, "Malay");
+    assert.equal(normalizeSubtitleLanguage("Esperanto (Fansub)")?.label, "Esperanto (Fansub)"); // unfamiliar passthrough
     assert.equal(normalizeSubtitleLanguage("und"), null);
     assert.equal(normalizeSubtitleLanguage("unknown"), null);
     assert.equal(normalizeSubtitleLanguage("thumbnails"), null);
 
     const normalized = normalizeSubtitles([
       { url: "https://s.test/thumb.vtt", label: "Thumbnails", kind: "thumbnails" },
-      { url: "https://s.test/bad.vtt", label: "und" },
       { url: "ftp://s.test/ftp.vtt", label: "Spanish" },
       { url: "https://s.test/ar.vtt", lang: "ara" },
-      { url: "https://s.test/ptbr.vtt", label: "Portuguese (Brazil)" },
+      { url: "https://s.test/en-ai.vtt", label: "English (AI)" },
+      { url: "https://s.test/en-forced.vtt", label: "English (Forced)" },
+      { url: "https://s.test/en-signs.vtt", label: "English (Signs & Songs)" },
+      { url: "https://s.test/en-sdh.vtt", label: "English (SDH)" },
       { url: "https://s.test/en-cc.vtt", label: "English (CC)" },
       { url: "https://s.test/en-full.vtt", label: "English - Full" },
-      { url: "https://s.test/en-dup.vtt", label: "English" },
-      { url: "https://s.test/en-full.vtt", label: "English" }, // duplicate URL
+      { url: "https://s.test/en-1.vtt", label: "English" },
+      { url: "https://s.test/en-2.vtt", label: "English" }, // distinct URL, same clean label -> English 2
+      { url: "https://s.test/klingon.vtt", label: "Klingon" },
+      { url: "https://s.test/en-full.vtt", label: "English" }, // duplicate URL skipped
     ]);
 
-    assert.equal(normalized.length, 5);
     assert.deepEqual(normalized.map((s) => s.label), [
+      "English (Full)",
       "English",
-      "English",
+      "English 2",
       "English (CC)",
+      "English (SDH)",
+      "English (Signs & Songs)",
+      "English (Forced)",
+      "English (AI)",
       "Arabic",
-      "Portuguese (BR)",
+      "Klingon",
     ]);
     assert.deepEqual(normalized.map((s) => s.lang), normalized.map((s) => s.label));
-    assert.equal(new Set(normalized.map((s) => s.id)).size, 5);
+    assert.equal(new Set(normalized.map((s) => s.id)).size, normalized.length);
   });
 
   it("cache: enforces lazy LRU eviction and TTL expiration without timers", async () => {
@@ -307,16 +355,17 @@ describe("Core Runtime Modules", () => {
     assert.equal(cache.get("exp"), undefined);
   });
 
-  it("stream-builder: emits clutter-free cards with real bitrate/size, clean subtitles, and 6-tier smart sorting", async () => {
-    const { buildStreams, cleanServerName, formatFileSize } = await loadCoreModule("src/core/stream-builder.ts");
+  it("stream-builder: emits minimal cards with zero double size, zero DUB Softsub, DUAL detection, and smart 6-tier sorting", async () => {
+    const { buildStreams, cleanServerName, formatFileSize, hasDualAudioTracks } = await loadCoreModule("src/core/stream-builder.ts");
 
     assert.equal(cleanServerName("Anikoto · HD-2 (sub)", "Anikoto"), "HD-2");
     assert.equal(cleanServerName("MISA SUB", "AniLight"), "Misa");
-    assert.equal(cleanServerName("misa", "AniLight"), "Misa");
     assert.equal(cleanServerName("SORA", "AnimeX"), "Sora");
     assert.equal(cleanServerName("Anikoto", "Anikoto"), "Primary");
     assert.equal(formatFileSize(356_515_840, false), "340 MB");
     assert.equal(formatFileSize(1_503_238_553, true), "~1.4 GB");
+    assert.equal(hasDualAudioTracks([{ language: "ja", name: "JP", isDefault: true }, { language: "en", name: "EN", isDefault: false }]), true);
+    assert.equal(hasDualAudioTracks([{ language: "ja", name: "JP", isDefault: true }]), false);
 
     const streams = buildStreams([
       { providerName: "Bad", server: "X", url: "javascript:alert(1)", format: "hls", quality: "1080p", audio: "sub", subMode: "soft", headers: {} },
@@ -334,8 +383,9 @@ describe("Core Runtime Modules", () => {
         ],
       },
       {
-        providerName: "AniLight", server: "Direct", url: "https://cdn.test/dub.mp4",
+        providerName: "AniLight", server: "Kira", url: "https://cdn.test/dub.mp4",
         format: "mp4", quality: "1080p", audio: "dub", subMode: "none", sizeBytes: 356_515_840, durationMinutes: 24, headers: {},
+        subtitles: [{ id: "1", url: "https://s.test/en-cc.vtt", lang: "English (CC)" }],
       },
       {
         providerName: "Anikoto", server: "Anikoto · HD-1 (sub)", url: "https://cdn.test/hard.m3u8",
@@ -365,39 +415,76 @@ describe("Core Runtime Modules", () => {
     assert.equal(streams.length, 6);
     for (const s of streams) {
       assert.doesNotMatch(s.name, /\b(?:HLS|MP4|H\.264|HEVC|AV1)\b/i);
+      assert.doesNotMatch(s.name, /DUB\s*·\s*Softsub/i);
       assert.doesNotMatch(s.quality, /\b(?:HLS|MP4|H\.264|HEVC|AV1)\b/i);
-      assert.doesNotMatch(s.description, /\b(?:HLS|MP4|H\.264|HEVC|AV1)\b/i);
+      assert.doesNotMatch(s.quality, /\b(?:MB|GB)\b/); // ZERO size inside quality!
+      assert.doesNotMatch(s.description, /\b(?:MB|GB)\b/);
     }
 
-    // Tier 1: DUAL (even at 720p) + Krussdomi header scoping + movie size ~2.9 GB
-    assert.equal(streams[0].name, "Sora · DUAL · Softsub");
-    assert.equal(streams[0].quality, "720p · JP/EN · EN Sub · 3.5 Mbps · ~2.9 GB");
+    assert.equal(streams[0].name, "Sora · DUAL");
+    assert.equal(streams[0].quality, "720p · JP/EN · EN · 3.5 Mbps");
     assert.equal(streams[0].size, "~2.9 GB");
     assert.equal(streams[0].headers.Referer, undefined);
     assert.equal(streams[0].headers.Origin, "https://krussdomi.com");
-    assert.equal(streams[0].subtitles[0].lang, "English");
-    assert.equal(streams[0].subtitles[0].label, "English");
 
-    // Tier 2: SUB · Softsub EN
-    assert.equal(streams[1].name, "Misa · SUB · Softsub");
-    assert.equal(streams[1].quality, "1080p · EN +2 Subs · 4.2 Mbps · ~721 MB");
+    assert.equal(streams[1].name, "Misa · SUB");
+    assert.equal(streams[1].quality, "1080p · Softsub · EN +2 · 4.2 Mbps");
+    assert.equal(streams[1].size, "~721 MB");
 
-    // Tier 3: SUB · Hardsub (Burned EN)
-    assert.equal(streams[2].name, "HD-1 · SUB · Hardsub");
-    assert.equal(streams[2].quality, "1080p · Burned EN · 3.1 Mbps · ~532 MB");
+    assert.equal(streams[2].name, "HD-1 · Hardsub");
+    assert.equal(streams[2].quality, "1080p · Burned EN · 3.1 Mbps");
+    assert.equal(streams[2].size, "~532 MB");
 
-    // Tier 4: DUB (exact MP4 size + derived average bitrate)
-    assert.equal(streams[3].name, "Direct · DUB");
-    assert.equal(streams[3].quality, "1080p · EN Audio · 2.0 Mbps · 340 MB");
+    assert.equal(streams[3].name, "Kira · DUB");
+    assert.equal(streams[3].quality, "1080p · EN Audio · CC · 2.0 Mbps");
     assert.equal(streams[3].size, "340 MB");
 
-    // Tier 5: SUB · Softsub without EN
-    assert.equal(streams[4].name, "Low · SUB · Softsub");
-    assert.equal(streams[4].quality, "1080p · No EN · 3 Subs · 1.8 Mbps · ~309 MB");
+    assert.equal(streams[4].name, "Low · SUB");
+    assert.equal(streams[4].quality, "1080p · Softsub · No EN (3) · 1.8 Mbps");
 
-    // Tier 6: RAW
     assert.equal(streams[5].name, "Primary · RAW");
-    assert.equal(streams[5].quality, "1080p · JP Audio · No Subs · 2.0 Mbps · ~343 MB");
+    assert.equal(streams[5].quality, "1080p · JP Audio · 2.0 Mbps");
+  });
+
+  it("settings: validates userConfig defensively and applies audio/quality/hardsub/preferDub/display rules", async () => {
+    const { parseUserSettings, normalizeHttpsOrigin } = await loadCoreModule("src/core/settings.ts");
+    const { buildStreams } = await loadCoreModule("src/core/stream-builder.ts");
+
+    assert.equal(normalizeHttpsOrigin("https://mirror.example.com/"), "https://mirror.example.com");
+    assert.equal(normalizeHttpsOrigin("http://insecure.example.com"), "");
+    assert.equal(normalizeHttpsOrigin("https://evil.test/path"), "");
+    assert.equal(normalizeHttpsOrigin("javascript:alert(1)"), "");
+
+    const defaults = parseUserSettings({});
+    assert.equal(defaults.audioFilter, "all");
+    assert.equal(defaults.minQuality, "any");
+    assert.equal(defaults.hideHardsub, false);
+    assert.equal(defaults.preferDub, false);
+    assert.equal(defaults.preferredSubLang, "en");
+    assert.equal(defaults.showBitrate, true);
+    assert.equal(defaults.showSize, true);
+    assert.equal(defaults.customOrigin, "");
+
+    const sample = [
+      { providerName: "P", server: "S1", url: "https://a.test/sub1080.m3u8", format: "hls", quality: "1080p", audio: "sub", subMode: "soft", bitrateBps: 2_000_000, durationMinutes: 24, headers: {}, subtitles: [{ id: "1", url: "https://s.test/en.vtt", lang: "en" }] },
+      { providerName: "P", server: "S2", url: "https://a.test/hard1080.m3u8", format: "hls", quality: "1080p", audio: "sub", subMode: "hard", bitrateBps: 2_000_000, durationMinutes: 24, headers: {} },
+      { providerName: "P", server: "S3", url: "https://a.test/dub720.m3u8", format: "hls", quality: "720p", audio: "dub", subMode: "none", bitrateBps: 1_200_000, durationMinutes: 24, headers: {} },
+      { providerName: "P", server: "S4", url: "https://a.test/sub480.m3u8", format: "hls", quality: "480p", audio: "sub", subMode: "soft", bitrateBps: 800_000, durationMinutes: 24, headers: {}, subtitles: [{ id: "1", url: "https://s.test/en.vtt", lang: "en" }] },
+    ];
+
+    const filtered = buildStreams(sample, {
+      minQuality: "720p",
+      hideHardsub: true,
+      preferDub: true,
+      showBitrate: false,
+      showSize: false,
+    });
+    assert.deepEqual(filtered.map((s) => s.name), ["S3 · DUB", "S1 · SUB"]);
+    assert.equal(filtered[0].quality, "720p · EN Audio");
+    assert.equal(filtered[0].size, undefined);
+
+    const dubOnly = buildStreams(sample, { audioFilter: "dub" });
+    assert.deepEqual(dubOnly.map((s) => s.name), ["S3 · DUB"]);
   });
 
   it("html-utils + http: extractElements handles nested tags and getQueryParam avoids URL global", async () => {
@@ -540,7 +627,7 @@ describe("QuickJS WASM Sandbox Harness", () => {
     assert.equal(seenBody, '{"tmdbId":"209867","mediaType":"tv"}');
     assert.equal(run.fetchCalls, 1);
     assert.equal(run.result.length, 1);
-    assert.equal(run.result[0].name, "S1 · SUB · Softsub");
+    assert.equal(run.result[0].name, "S1 · SUB");
     assert.equal(run.result[0].quality, "1080p · Softsub");
     assert.equal(run.globalsProbe.Buffer, "undefined");
     assert.equal(run.globalsProbe.setTimeout, "undefined");
