@@ -1,0 +1,44 @@
+{
+  "id": "kickassanime",
+  "name": "KickAssAnime",
+  "description": "Sharp high-bitrate sub & dub streams—up to 4K on select titles—great for fast seasonal releases.",
+  "version": "1.0.0",
+  "author": "Vesper",
+  "homepage": "https://kaa.lt",
+  "logoPath": "assets/logos/kickassanime.png",
+  "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/kickassanime.png",
+  "resources": [
+    "streams",
+    "subtitles"
+  ],
+  "idPrefixes": [
+    "anilist:",
+    "mal:",
+    "kitsu:",
+    "kaa:"
+  ],
+  "mirrorServices": [
+    "kickassanime"
+  ],
+  "transport": "https",
+  "priority": 18,
+  "defaultTimeoutBudgetMs": 14000,
+  "enabled": true,
+  "healthTier": "verified",
+  "languages": [
+    "en",
+    "ja",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "ar",
+    "ru",
+    "id"
+  ],
+  "categories": [
+    "sub",
+    "dub"
+  ],
+  "defaultEnabled": false
+}

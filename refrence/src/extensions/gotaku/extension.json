@@ -1,0 +1,37 @@
+{
+  "id": "gotaku",
+  "name": "Gotaku",
+  "description": "Clean custom encodes from a very large library offering softsub, hardsub, and dub options with skip times.",
+  "version": "1.0.0",
+  "author": "Vesper",
+  "homepage": "https://gotaku.to",
+  "logoPath": "assets/logos/gotaku.png",
+  "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/gotaku.png",
+  "resources": [
+    "streams",
+    "skip"
+  ],
+  "idPrefixes": [
+    "anilist:",
+    "mal:",
+    "kitsu:",
+    "gotaku:"
+  ],
+  "mirrorServices": [
+    "gotaku"
+  ],
+  "transport": "https",
+  "priority": 19,
+  "defaultTimeoutBudgetMs": 15000,
+  "enabled": true,
+  "healthTier": "verified",
+  "languages": [
+    "en",
+    "ja"
+  ],
+  "categories": [
+    "sub",
+    "dub"
+  ],
+  "defaultEnabled": false
+}

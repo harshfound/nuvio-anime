@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-15",
+  "ttlSeconds": 3600,
+  "services": {
+    "animefiller": {
+      "primary": "https://anipm.pk",
+      "fallbacks": [],
+      "notes": "AniPM JSON filler/canon/recap episode classifier"
+    },
+    "animefillerlist": {
+      "primary": "https://www.animefillerlist.com",
+      "fallbacks": [],
+      "notes": "AnimeFillerList HTML fallback for filler/canon/recap classification"
+    },
+    "reanime": {
+      "primary": "https://reanime.cz",
+      "fallbacks": [
+        "https://reanime.to"
+      ],
+      "notes": "Re:Anime direct AniList/MAL/TMDB/v1-search API backed by FlixCloud"
+    },
+    "animex": {
+      "primary": "https://plyr.animex.one",
+      "fallbacks": [],
+      "notes": "AnimeX 1-hop AniList SvelteKit player metadata"
+    },
+    "animex-api": {
+      "primary": "https://pp.animex.one",
+      "fallbacks": [],
+      "notes": "AnimeX REST multi-provider sources API (nero, yuki, sora)"
+    },
+    "gotaku": {
+      "primary": "https://gotaku.to",
+      "fallbacks": [],
+      "notes": "Gotaku AES-GCM/HKDF sealed API backed by GotakuPlay HLS"
+    },
+    "anikoto": {
+      "primary": "https://anikototv.bz",
+      "fallbacks": [
+        "https://anikoto.cz",
+        "https://anikoto.to",
+        "https://anikoto.bz"
+      ],
+      "notes": "Anikoto HTML/AJAX stream & subtitle catalog (MegaPlay)"
+    },
+    "kickassanime": {
+      "primary": "https://kaa.lt",
+      "fallbacks": [
+        "https://kaa.mx",
+        "https://kickassanime.am"
+      ],
+      "notes": "KickAssAnime JSON API (Krussdomi Cat-Player)"
+    },
+    "miruro": {
+      "primary": "https://www.miruro.cx",
+      "fallbacks": [
+        "https://www.miruro.bz",
+        "https://www.miruro.to",
+        "https://www.miruro.tv"
+      ],
+      "notes": "Miruro multi-upstream aggregator (HTTP/2, residential IP / Android WebView clearance)"
+    },
+    "anipm": {
+      "primary": "https://anipm.pk",
+      "fallbacks": [
+        "https://ani.vg",
+        "https://lite.anipm.pk"
+      ],
+      "notes": "Ani.pm direct AniList/MAL bootstrap, self-hosted HLS & skip markers"
+    },
+    "anipm-beta": {
+      "primary": "https://beta.cno.to",
+      "fallbacks": [],
+      "notes": "Ani.pm Beta Server (Cno.to multi-audio & multi-sub Cloudflare Edge HLS)"
+    },
+    "settlar": {
+      "primary": "https://embed.settlar.io",
+      "fallbacks": [],
+      "notes": "Ani.pm Settlar embed JSON API (/api/embed/session) for sub, subhard, dub, dubhard, and subtitles"
+    },
+    "anizone": {
+      "primary": "https://anizone.to",
+      "fallbacks": [],
+      "notes": "AniZone Livewire catalog + high-bitrate multi-audio/ASS HLS streams"
+    },
+    "anilight": {
+      "primary": "https://anilight.live",
+      "fallbacks": [],
+      "notes": "AniLight web origin & Referer/Origin header anchor"
+    },
+    "anilight-api": {
+      "primary": "https://api.anilight.live/api",
+      "fallbacks": [],
+      "notes": "AniLight REST JSON API (session verify, search, 1080p MP4/HLS, multi-lang VTT captions, OP/ED chapters)"
+    },
+    "xanime": {
+      "primary": "https://xanime.app",
+      "fallbacks": [],
+      "notes": "Xanime GraphQL /z2/ catalog + self-hosted signed HLS master playlists, VTT subs & jump skip markers"
+    }
+  }
+}

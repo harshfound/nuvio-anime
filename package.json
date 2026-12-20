@@ -1,0 +1,23 @@
+{
+  "name": "nuvio-anime-plugins",
+  "version": "1.0.0",
+  "description": "Zero-dependency QuickJS anime stream providers for modern Nuvio clients (Mobile, TV, Desktop, SmartTV)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "node scripts/build.mjs",
+    "verify:bundles": "node scripts/verify-bundles.mjs",
+    "test:core": "node --test tests/core.test.mjs",
+    "test:live": "node --test tests/live-providers.test.mjs",
+    "verify": "npm run typecheck && npm run build && npm run verify:bundles && npm run test:core"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "quickjs-emscripten": "^0.32.0",
+    "typescript": "^7.1.2"
+  }
+}

@@ -1,0 +1,16 @@
+name = "extension"
+main = "src/index.ts"
+compatibility_date = "2025-12-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+[vars]
+BUNDLE_TTL_SECONDS = "300"
+PLAY_INTEGRITY_ENABLED = "false"
+# Set via `wrangler secret put BUNDLE_SIGNING_SECRET`
+# Future Play Integrity vars:
+# OFFICIAL_PACKAGE_NAME = "com.vesper.app"
+# OFFICIAL_CERT_SHA256 = ""

@@ -1,0 +1,47 @@
+{
+  "id": "anipm",
+  "name": "Ani.pm",
+  "description": "Fast 1080p dual-audio and hardsub streams across a huge catalog, complete with rich subtitles and skip times.",
+  "version": "1.0.0",
+  "author": "Vesper",
+  "homepage": "https://anipm.pk",
+  "logoPath": "assets/logos/anipm.png",
+  "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/anipm.png",
+  "resources": [
+    "streams",
+    "subtitles",
+    "skip"
+  ],
+  "idPrefixes": [
+    "anilist:",
+    "mal:",
+    "kitsu:",
+    "anipm:"
+  ],
+  "mirrorServices": [
+    "anipm",
+    "anipm-beta",
+    "settlar"
+  ],
+  "transport": "https",
+  "priority": 16,
+  "defaultTimeoutBudgetMs": 14000,
+  "enabled": true,
+  "healthTier": "verified",
+  "languages": [
+    "en",
+    "ja",
+    "es",
+    "fr",
+    "de",
+    "it",
+    "pt",
+    "ru",
+    "ar"
+  ],
+  "categories": [
+    "sub",
+    "dub"
+  ],
+  "defaultEnabled": false
+}

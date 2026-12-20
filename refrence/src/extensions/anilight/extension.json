@@ -1,0 +1,46 @@
+{
+  "id": "anilight",
+  "name": "AniLight",
+  "description": "Fast-loading 1080p sub & dub streams across a large library, with multi-language subtitles and skip times.",
+  "version": "1.0.0",
+  "author": "Vesper",
+  "homepage": "https://anilight.live",
+  "logoPath": "assets/logos/anilight.png",
+  "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/anilight.png",
+  "resources": [
+    "streams",
+    "subtitles",
+    "skip"
+  ],
+  "idPrefixes": [
+    "anilist:",
+    "mal:",
+    "kitsu:",
+    "anilight:"
+  ],
+  "mirrorServices": [
+    "anilight",
+    "anilight-api"
+  ],
+  "transport": "https",
+  "priority": 11,
+  "defaultTimeoutBudgetMs": 14000,
+  "enabled": true,
+  "healthTier": "verified",
+  "languages": [
+    "en",
+    "ja",
+    "es",
+    "fr",
+    "de",
+    "it",
+    "pt",
+    "ru",
+    "ar"
+  ],
+  "categories": [
+    "sub",
+    "dub"
+  ],
+  "defaultEnabled": true
+}

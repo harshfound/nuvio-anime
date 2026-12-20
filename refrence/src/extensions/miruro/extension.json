@@ -1,0 +1,46 @@
+{
+  "id": "miruro",
+  "name": "Miruro",
+  "description": "All-in-one aggregator combining top anime sources with wide sub, dub, and raw coverage plus soft subtitles.",
+  "version": "1.0.0",
+  "author": "Vesper",
+  "homepage": "https://www.miruro.cx",
+  "logoPath": "assets/logos/miruro.png",
+  "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/miruro.png",
+  "resources": [
+    "streams",
+    "subtitles"
+  ],
+  "idPrefixes": [
+    "anilist:",
+    "mal:",
+    "kitsu:",
+    "miruro:"
+  ],
+  "mirrorServices": [
+    "miruro"
+  ],
+  "transport": "http2",
+  "priority": 14,
+  "defaultTimeoutBudgetMs": 24000,
+  "enabled": true,
+  "healthTier": "residential_only",
+  "languages": [
+    "en",
+    "ja",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "ar",
+    "ru",
+    "id"
+  ],
+  "categories": [
+    "sub",
+    "dub",
+    "raw"
+  ],
+  "requiresWebView": true,
+  "defaultEnabled": false
+}

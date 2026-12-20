@@ -1,0 +1,9 @@
+node_modules/
+*.log
+.DS_Store
+!dist/
+!dist/*.mjs
+PROVIDER_DOWNLOAD_AUDIT.md
+ANDROID_PLAYER_DOWNLOAD_GUIDE.md
+worker/public/
+worker/.wrangler/

@@ -1,0 +1,43 @@
+{
+  "id": "animex",
+  "name": "AnimeX",
+  "description": "Smooth sub & dub playback with 4 built-in backup servers, soft subtitles, and episode skip markers.",
+  "version": "1.0.0",
+  "author": "Vesper",
+  "homepage": "https://plyr.animex.one",
+  "logoPath": "assets/logos/animex.png",
+  "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/animex.png",
+  "resources": [
+    "streams",
+    "subtitles",
+    "skip"
+  ],
+  "idPrefixes": [
+    "anilist:"
+  ],
+  "mirrorServices": [
+    "animex",
+    "animex-api"
+  ],
+  "transport": "https",
+  "priority": 13,
+  "defaultTimeoutBudgetMs": 14000,
+  "enabled": true,
+  "healthTier": "verified",
+  "languages": [
+    "en",
+    "ja",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "ar",
+    "ru",
+    "id"
+  ],
+  "categories": [
+    "sub",
+    "dub"
+  ],
+  "defaultEnabled": true
+}

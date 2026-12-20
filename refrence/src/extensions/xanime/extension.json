@@ -1,0 +1,45 @@
+{
+  "id": "xanime",
+  "name": "Xanime",
+  "description": "Independent self-hosted sub & dub library with steady playback, clean subtitles, and intro/outro skips.",
+  "version": "1.0.0",
+  "author": "Vesper",
+  "homepage": "https://xanime.app",
+  "logoPath": "assets/logos/xanime.png",
+  "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/xanime.png",
+  "resources": [
+    "streams",
+    "subtitles",
+    "skip"
+  ],
+  "idPrefixes": [
+    "anilist:",
+    "mal:",
+    "kitsu:",
+    "xanime:"
+  ],
+  "mirrorServices": [
+    "xanime"
+  ],
+  "transport": "https",
+  "priority": 15,
+  "defaultTimeoutBudgetMs": 14000,
+  "enabled": true,
+  "healthTier": "verified",
+  "languages": [
+    "en",
+    "ja",
+    "es",
+    "fr",
+    "de",
+    "it",
+    "pt",
+    "ru",
+    "ar"
+  ],
+  "categories": [
+    "sub",
+    "dub"
+  ],
+  "defaultEnabled": false
+}

@@ -1,0 +1,22 @@
+{
+  "name": "vesper-extension",
+  "version": "1.2.0",
+  "description": "Vesper external scraping & stream provider extensions built on ../vesper-sdk",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "VESPER_ROOT=. VESPER_REPO_SLUG=rawsilex/vesper-extension node ../vesper-sdk/runtime/build.mjs",
+    "build:obfuscated": "VESPER_ROOT=. VESPER_OBFUSCATE=1 node ../vesper-sdk/runtime/build.mjs",
+    "cli": "VESPER_ROOT=. node ../vesper-sdk/runtime/cli.mjs",
+    "dev": "VESPER_ROOT=. node ../vesper-sdk/runtime/server.mjs",
+    "doctor": "VESPER_ROOT=. node ../vesper-sdk/runtime/cli.mjs doctor",
+    "lint": "../vesper-sdk/node_modules/.bin/tsc --noEmit -p tsconfig.json",
+    "start": "VESPER_ROOT=. node ../vesper-sdk/runtime/server.mjs",
+    "test": "VESPER_ROOT=. node --test tests/live.test.mjs",
+    "typecheck": "../vesper-sdk/node_modules/.bin/tsc --noEmit -p tsconfig.json",
+    "verify": "npm run typecheck && npm run build && npm run doctor"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

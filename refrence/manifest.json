@@ -1,0 +1,627 @@
+{
+  "schemaVersion": 1,
+  "minHostApi": 1,
+  "version": "1.2.0",
+  "generatedBy": "vesper-sdk@1.2.0",
+  "repository": {
+    "slug": "rawsilex/vesper-extension",
+    "branch": "main"
+  },
+  "mirrorsUrl": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/mirrors.json",
+  "resourceIndex": {
+    "catalog": [],
+    "meta": [],
+    "episodes": [],
+    "mappings": [],
+    "schedule": [],
+    "streams": [
+      "reanime",
+      "anilight",
+      "anikoto",
+      "animex",
+      "miruro",
+      "xanime",
+      "anipm",
+      "anizone",
+      "kickassanime",
+      "gotaku"
+    ],
+    "subtitles": [
+      "reanime",
+      "anilight",
+      "anikoto",
+      "animex",
+      "miruro",
+      "xanime",
+      "anipm",
+      "anizone",
+      "kickassanime"
+    ],
+    "skip": [
+      "reanime",
+      "anilight",
+      "anikoto",
+      "animex",
+      "xanime",
+      "anipm",
+      "anizone",
+      "gotaku"
+    ]
+  },
+  "extensions": [
+    {
+      "id": "reanime",
+      "name": "Re:Anime",
+      "description": "Huge anime library with crisp dual-audio streams, rich styled subtitles, hardsub backups, and intro skips.",
+      "version": "1.0.0",
+      "author": "Vesper",
+      "homepage": "https://reanime.cz",
+      "logoPath": "assets/logos/reanime.png",
+      "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/reanime.png",
+      "resources": [
+        "streams",
+        "subtitles",
+        "skip"
+      ],
+      "idPrefixes": [
+        "anilist:",
+        "mal:",
+        "tmdb:",
+        "kitsu:",
+        "reanime:"
+      ],
+      "mirrorServices": [
+        "reanime"
+      ],
+      "transport": "https",
+      "priority": 10,
+      "defaultTimeoutBudgetMs": 24000,
+      "enabled": true,
+      "healthTier": "verified",
+      "languages": [
+        "en",
+        "ja",
+        "es",
+        "pt",
+        "fr",
+        "de",
+        "ar",
+        "ru",
+        "id"
+      ],
+      "categories": [
+        "sub",
+        "dub"
+      ],
+      "defaultEnabled": true,
+      "apiVersion": 1,
+      "sha256": "44aaa5ef5215fb7152419cfa2b498bf840b054c90ea6f414337afb60c4cef387",
+      "sizeBytes": 49804,
+      "bundlePath": "dist/reanime.mjs",
+      "url": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/dist/reanime.mjs",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/dist/reanime.mjs"
+      ],
+      "logoMirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/assets/logos/reanime.png"
+      ],
+      "hasSettings": true,
+      "supportsBatchCatalog": false
+    },
+    {
+      "id": "anilight",
+      "name": "AniLight",
+      "description": "Fast-loading 1080p sub & dub streams across a large library, with multi-language subtitles and skip times.",
+      "version": "1.0.0",
+      "author": "Vesper",
+      "homepage": "https://anilight.live",
+      "logoPath": "assets/logos/anilight.png",
+      "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/anilight.png",
+      "resources": [
+        "streams",
+        "subtitles",
+        "skip"
+      ],
+      "idPrefixes": [
+        "anilist:",
+        "mal:",
+        "kitsu:",
+        "anilight:"
+      ],
+      "mirrorServices": [
+        "anilight",
+        "anilight-api"
+      ],
+      "transport": "https",
+      "priority": 11,
+      "defaultTimeoutBudgetMs": 14000,
+      "enabled": true,
+      "healthTier": "verified",
+      "languages": [
+        "en",
+        "ja",
+        "es",
+        "fr",
+        "de",
+        "it",
+        "pt",
+        "ru",
+        "ar"
+      ],
+      "categories": [
+        "sub",
+        "dub"
+      ],
+      "defaultEnabled": true,
+      "apiVersion": 1,
+      "sha256": "84865be0d32f4579adb1010b5e4cdb576ca59ec5bb0feb050f1b8f26e3f45933",
+      "sizeBytes": 42038,
+      "bundlePath": "dist/anilight.mjs",
+      "url": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/dist/anilight.mjs",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/dist/anilight.mjs"
+      ],
+      "logoMirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/assets/logos/anilight.png"
+      ],
+      "hasSettings": true,
+      "supportsBatchCatalog": false
+    },
+    {
+      "id": "anikoto",
+      "name": "Anikoto",
+      "description": "Dependable all-rounder with a huge catalog, multiple backup servers, English dubs, and multi-language subtitles.",
+      "version": "1.0.0",
+      "author": "Vesper",
+      "homepage": "https://anikototv.bz",
+      "logoPath": "assets/logos/anikoto.png",
+      "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/anikoto.png",
+      "resources": [
+        "streams",
+        "subtitles",
+        "skip"
+      ],
+      "idPrefixes": [
+        "anilist:",
+        "mal:",
+        "kitsu:",
+        "anikoto:"
+      ],
+      "mirrorServices": [
+        "anikoto"
+      ],
+      "transport": "https",
+      "priority": 12,
+      "defaultTimeoutBudgetMs": 14000,
+      "enabled": true,
+      "healthTier": "verified",
+      "languages": [
+        "en",
+        "ja",
+        "es",
+        "pt",
+        "fr",
+        "de",
+        "ar",
+        "ru",
+        "id"
+      ],
+      "categories": [
+        "sub",
+        "dub"
+      ],
+      "defaultEnabled": true,
+      "apiVersion": 1,
+      "sha256": "b50a00ea01c3badb7c2b475e6dbdf8e2d1977e1c6c1569c8cd21b3b1a2296c09",
+      "sizeBytes": 40918,
+      "bundlePath": "dist/anikoto.mjs",
+      "url": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/dist/anikoto.mjs",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/dist/anikoto.mjs"
+      ],
+      "logoMirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/assets/logos/anikoto.png"
+      ],
+      "hasSettings": true,
+      "supportsBatchCatalog": false
+    },
+    {
+      "id": "animex",
+      "name": "AnimeX",
+      "description": "Smooth sub & dub playback with 4 built-in backup servers, soft subtitles, and episode skip markers.",
+      "version": "1.0.0",
+      "author": "Vesper",
+      "homepage": "https://plyr.animex.one",
+      "logoPath": "assets/logos/animex.png",
+      "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/animex.png",
+      "resources": [
+        "streams",
+        "subtitles",
+        "skip"
+      ],
+      "idPrefixes": [
+        "anilist:"
+      ],
+      "mirrorServices": [
+        "animex",
+        "animex-api"
+      ],
+      "transport": "https",
+      "priority": 13,
+      "defaultTimeoutBudgetMs": 14000,
+      "enabled": true,
+      "healthTier": "verified",
+      "languages": [
+        "en",
+        "ja",
+        "es",
+        "pt",
+        "fr",
+        "de",
+        "ar",
+        "ru",
+        "id"
+      ],
+      "categories": [
+        "sub",
+        "dub"
+      ],
+      "defaultEnabled": true,
+      "apiVersion": 1,
+      "sha256": "07b5b37814166771437df787173ed9a5dc03abdbe5158c83667c6ee2424a6a0e",
+      "sizeBytes": 25096,
+      "bundlePath": "dist/animex.mjs",
+      "url": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/dist/animex.mjs",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/dist/animex.mjs"
+      ],
+      "logoMirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/assets/logos/animex.png"
+      ],
+      "hasSettings": true,
+      "supportsBatchCatalog": false
+    },
+    {
+      "id": "miruro",
+      "name": "Miruro",
+      "description": "All-in-one aggregator combining top anime sources with wide sub, dub, and raw coverage plus soft subtitles.",
+      "version": "1.0.0",
+      "author": "Vesper",
+      "homepage": "https://www.miruro.cx",
+      "logoPath": "assets/logos/miruro.png",
+      "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/miruro.png",
+      "resources": [
+        "streams",
+        "subtitles"
+      ],
+      "idPrefixes": [
+        "anilist:",
+        "mal:",
+        "kitsu:",
+        "miruro:"
+      ],
+      "mirrorServices": [
+        "miruro"
+      ],
+      "transport": "http2",
+      "priority": 14,
+      "defaultTimeoutBudgetMs": 24000,
+      "enabled": true,
+      "healthTier": "residential_only",
+      "languages": [
+        "en",
+        "ja",
+        "es",
+        "pt",
+        "fr",
+        "de",
+        "ar",
+        "ru",
+        "id"
+      ],
+      "categories": [
+        "sub",
+        "dub",
+        "raw"
+      ],
+      "requiresWebView": true,
+      "defaultEnabled": false,
+      "apiVersion": 1,
+      "sha256": "c13e4ee2e2ed9e40864590291c14ba355e090f3460d7aa93e0d57c4c5b27c344",
+      "sizeBytes": 75676,
+      "bundlePath": "dist/miruro.mjs",
+      "url": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/dist/miruro.mjs",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/dist/miruro.mjs"
+      ],
+      "logoMirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/assets/logos/miruro.png"
+      ],
+      "hasSettings": true,
+      "supportsBatchCatalog": false
+    },
+    {
+      "id": "xanime",
+      "name": "Xanime",
+      "description": "Independent self-hosted sub & dub library with steady playback, clean subtitles, and intro/outro skips.",
+      "version": "1.0.0",
+      "author": "Vesper",
+      "homepage": "https://xanime.app",
+      "logoPath": "assets/logos/xanime.png",
+      "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/xanime.png",
+      "resources": [
+        "streams",
+        "subtitles",
+        "skip"
+      ],
+      "idPrefixes": [
+        "anilist:",
+        "mal:",
+        "kitsu:",
+        "xanime:"
+      ],
+      "mirrorServices": [
+        "xanime"
+      ],
+      "transport": "https",
+      "priority": 15,
+      "defaultTimeoutBudgetMs": 14000,
+      "enabled": true,
+      "healthTier": "verified",
+      "languages": [
+        "en",
+        "ja",
+        "es",
+        "fr",
+        "de",
+        "it",
+        "pt",
+        "ru",
+        "ar"
+      ],
+      "categories": [
+        "sub",
+        "dub"
+      ],
+      "defaultEnabled": false,
+      "apiVersion": 1,
+      "sha256": "7ecaa30e58c96aa3453b0302caacfa6891142a700c0d35fe920af6edcd441454",
+      "sizeBytes": 29369,
+      "bundlePath": "dist/xanime.mjs",
+      "url": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/dist/xanime.mjs",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/dist/xanime.mjs"
+      ],
+      "logoMirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/assets/logos/xanime.png"
+      ],
+      "hasSettings": true,
+      "supportsBatchCatalog": false
+    },
+    {
+      "id": "anipm",
+      "name": "Ani.pm",
+      "description": "Fast 1080p dual-audio and hardsub streams across a huge catalog, complete with rich subtitles and skip times.",
+      "version": "1.0.0",
+      "author": "Vesper",
+      "homepage": "https://anipm.pk",
+      "logoPath": "assets/logos/anipm.png",
+      "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/anipm.png",
+      "resources": [
+        "streams",
+        "subtitles",
+        "skip"
+      ],
+      "idPrefixes": [
+        "anilist:",
+        "mal:",
+        "kitsu:",
+        "anipm:"
+      ],
+      "mirrorServices": [
+        "anipm",
+        "anipm-beta",
+        "settlar"
+      ],
+      "transport": "https",
+      "priority": 16,
+      "defaultTimeoutBudgetMs": 14000,
+      "enabled": true,
+      "healthTier": "verified",
+      "languages": [
+        "en",
+        "ja",
+        "es",
+        "fr",
+        "de",
+        "it",
+        "pt",
+        "ru",
+        "ar"
+      ],
+      "categories": [
+        "sub",
+        "dub"
+      ],
+      "defaultEnabled": false,
+      "apiVersion": 1,
+      "sha256": "50e4952364be5a326c6501ad6c6b4fdcea031cbef66f9f0648017f3f74fd4028",
+      "sizeBytes": 33348,
+      "bundlePath": "dist/anipm.mjs",
+      "url": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/dist/anipm.mjs",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/dist/anipm.mjs"
+      ],
+      "logoMirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/assets/logos/anipm.png"
+      ],
+      "hasSettings": true,
+      "supportsBatchCatalog": false
+    },
+    {
+      "id": "anizone",
+      "name": "AniZone",
+      "description": "High-bitrate dual-audio streams with richly styled subtitles—ideal for seasonal and airing anime.",
+      "version": "1.0.0",
+      "author": "Vesper",
+      "homepage": "https://anizone.to",
+      "logoPath": "assets/logos/anizone.png",
+      "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/anizone.png",
+      "resources": [
+        "streams",
+        "subtitles",
+        "skip"
+      ],
+      "idPrefixes": [
+        "anilist:",
+        "mal:",
+        "kitsu:",
+        "anizone:"
+      ],
+      "mirrorServices": [
+        "anizone"
+      ],
+      "transport": "https",
+      "priority": 17,
+      "defaultTimeoutBudgetMs": 24000,
+      "enabled": true,
+      "healthTier": "verified",
+      "languages": [
+        "en",
+        "ja",
+        "de",
+        "es",
+        "fr",
+        "it",
+        "pt",
+        "ar",
+        "ru"
+      ],
+      "categories": [
+        "sub",
+        "dub"
+      ],
+      "defaultEnabled": true,
+      "apiVersion": 1,
+      "sha256": "aa6db751ae9a8b0b2058a0cbdfc8bfbdec7004579dae26ba796b2c1f90a2079a",
+      "sizeBytes": 31931,
+      "bundlePath": "dist/anizone.mjs",
+      "url": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/dist/anizone.mjs",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/dist/anizone.mjs"
+      ],
+      "logoMirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/assets/logos/anizone.png"
+      ],
+      "hasSettings": true,
+      "supportsBatchCatalog": false
+    },
+    {
+      "id": "kickassanime",
+      "name": "KickAssAnime",
+      "description": "Sharp high-bitrate sub & dub streams—up to 4K on select titles—great for fast seasonal releases.",
+      "version": "1.0.0",
+      "author": "Vesper",
+      "homepage": "https://kaa.lt",
+      "logoPath": "assets/logos/kickassanime.png",
+      "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/kickassanime.png",
+      "resources": [
+        "streams",
+        "subtitles"
+      ],
+      "idPrefixes": [
+        "anilist:",
+        "mal:",
+        "kitsu:",
+        "kaa:"
+      ],
+      "mirrorServices": [
+        "kickassanime"
+      ],
+      "transport": "https",
+      "priority": 18,
+      "defaultTimeoutBudgetMs": 14000,
+      "enabled": true,
+      "healthTier": "verified",
+      "languages": [
+        "en",
+        "ja",
+        "es",
+        "pt",
+        "fr",
+        "de",
+        "ar",
+        "ru",
+        "id"
+      ],
+      "categories": [
+        "sub",
+        "dub"
+      ],
+      "defaultEnabled": false,
+      "apiVersion": 1,
+      "sha256": "00f7e1f36cc370fcb37d7de10684fed1db01f68e4c088bcc7c2d44670e810776",
+      "sizeBytes": 32797,
+      "bundlePath": "dist/kickassanime.mjs",
+      "url": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/dist/kickassanime.mjs",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/dist/kickassanime.mjs"
+      ],
+      "logoMirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/assets/logos/kickassanime.png"
+      ],
+      "hasSettings": true,
+      "supportsBatchCatalog": false
+    },
+    {
+      "id": "gotaku",
+      "name": "Gotaku",
+      "description": "Clean custom encodes from a very large library offering softsub, hardsub, and dub options with skip times.",
+      "version": "1.0.0",
+      "author": "Vesper",
+      "homepage": "https://gotaku.to",
+      "logoPath": "assets/logos/gotaku.png",
+      "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/gotaku.png",
+      "resources": [
+        "streams",
+        "skip"
+      ],
+      "idPrefixes": [
+        "anilist:",
+        "mal:",
+        "kitsu:",
+        "gotaku:"
+      ],
+      "mirrorServices": [
+        "gotaku"
+      ],
+      "transport": "https",
+      "priority": 19,
+      "defaultTimeoutBudgetMs": 15000,
+      "enabled": true,
+      "healthTier": "verified",
+      "languages": [
+        "en",
+        "ja"
+      ],
+      "categories": [
+        "sub",
+        "dub"
+      ],
+      "defaultEnabled": false,
+      "apiVersion": 1,
+      "sha256": "7f7abd4b4c9d5be7ac1101d0ebcc6b52197607c4184a8d07c563403113dd79c3",
+      "sizeBytes": 35815,
+      "bundlePath": "dist/gotaku.mjs",
+      "url": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/dist/gotaku.mjs",
+      "mirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/dist/gotaku.mjs"
+      ],
+      "logoMirrors": [
+        "https://cdn.jsdelivr.net/gh/rawsilex/vesper-extension@main/assets/logos/gotaku.png"
+      ],
+      "hasSettings": true,
+      "supportsBatchCatalog": false
+    }
+  ]
+}

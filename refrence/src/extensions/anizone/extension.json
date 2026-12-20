@@ -1,0 +1,45 @@
+{
+  "id": "anizone",
+  "name": "AniZone",
+  "description": "High-bitrate dual-audio streams with richly styled subtitles—ideal for seasonal and airing anime.",
+  "version": "1.0.0",
+  "author": "Vesper",
+  "homepage": "https://anizone.to",
+  "logoPath": "assets/logos/anizone.png",
+  "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/anizone.png",
+  "resources": [
+    "streams",
+    "subtitles",
+    "skip"
+  ],
+  "idPrefixes": [
+    "anilist:",
+    "mal:",
+    "kitsu:",
+    "anizone:"
+  ],
+  "mirrorServices": [
+    "anizone"
+  ],
+  "transport": "https",
+  "priority": 17,
+  "defaultTimeoutBudgetMs": 24000,
+  "enabled": true,
+  "healthTier": "verified",
+  "languages": [
+    "en",
+    "ja",
+    "de",
+    "es",
+    "fr",
+    "it",
+    "pt",
+    "ar",
+    "ru"
+  ],
+  "categories": [
+    "sub",
+    "dub"
+  ],
+  "defaultEnabled": true
+}

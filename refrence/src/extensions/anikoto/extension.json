@@ -1,0 +1,45 @@
+{
+  "id": "anikoto",
+  "name": "Anikoto",
+  "description": "Dependable all-rounder with a huge catalog, multiple backup servers, English dubs, and multi-language subtitles.",
+  "version": "1.0.0",
+  "author": "Vesper",
+  "homepage": "https://anikototv.bz",
+  "logoPath": "assets/logos/anikoto.png",
+  "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/anikoto.png",
+  "resources": [
+    "streams",
+    "subtitles",
+    "skip"
+  ],
+  "idPrefixes": [
+    "anilist:",
+    "mal:",
+    "kitsu:",
+    "anikoto:"
+  ],
+  "mirrorServices": [
+    "anikoto"
+  ],
+  "transport": "https",
+  "priority": 12,
+  "defaultTimeoutBudgetMs": 14000,
+  "enabled": true,
+  "healthTier": "verified",
+  "languages": [
+    "en",
+    "ja",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "ar",
+    "ru",
+    "id"
+  ],
+  "categories": [
+    "sub",
+    "dub"
+  ],
+  "defaultEnabled": true
+}

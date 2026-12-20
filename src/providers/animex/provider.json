@@ -1,0 +1,8 @@
+{
+  "name": "AnimeX",
+  "version": "1.0.0",
+  "supportedTypes": ["movie", "tv"],
+  "enabled": true,
+  "contentLanguage": ["en", "ja"],
+  "formats": ["hls"]
+}

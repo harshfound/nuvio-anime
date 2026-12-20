@@ -1,0 +1,80 @@
+{
+  "id": "nuvio-anime-plugins",
+  "name": "Nuvio Anime Plugins",
+  "version": "1.0.0",
+  "scrapers": [
+    {
+      "id": "anikoto",
+      "name": "Anikoto",
+      "filename": "providers/anikoto.js",
+      "version": "1.0.0",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "enabled": true,
+      "contentLanguage": [
+        "en",
+        "ja"
+      ],
+      "formats": [
+        "hls"
+      ]
+    },
+    {
+      "id": "anilight",
+      "name": "AniLight",
+      "filename": "providers/anilight.js",
+      "version": "1.0.0",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "enabled": true,
+      "contentLanguage": [
+        "en",
+        "ja"
+      ],
+      "formats": [
+        "mp4",
+        "hls"
+      ]
+    },
+    {
+      "id": "animex",
+      "name": "AnimeX",
+      "filename": "providers/animex.js",
+      "version": "1.0.0",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "enabled": true,
+      "contentLanguage": [
+        "en",
+        "ja"
+      ],
+      "formats": [
+        "hls"
+      ]
+    },
+    {
+      "id": "xanime",
+      "name": "Xanime",
+      "filename": "providers/xanime.js",
+      "version": "1.0.0",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "enabled": true,
+      "contentLanguage": [
+        "en",
+        "ja"
+      ],
+      "formats": [
+        "hls"
+      ]
+    }
+  ]
+}

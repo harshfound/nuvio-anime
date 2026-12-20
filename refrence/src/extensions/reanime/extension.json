@@ -1,0 +1,46 @@
+{
+  "id": "reanime",
+  "name": "Re:Anime",
+  "description": "Huge anime library with crisp dual-audio streams, rich styled subtitles, hardsub backups, and intro skips.",
+  "version": "1.0.0",
+  "author": "Vesper",
+  "homepage": "https://reanime.cz",
+  "logoPath": "assets/logos/reanime.png",
+  "logo": "https://raw.githubusercontent.com/rawsilex/vesper-extension/main/assets/logos/reanime.png",
+  "resources": [
+    "streams",
+    "subtitles",
+    "skip"
+  ],
+  "idPrefixes": [
+    "anilist:",
+    "mal:",
+    "tmdb:",
+    "kitsu:",
+    "reanime:"
+  ],
+  "mirrorServices": [
+    "reanime"
+  ],
+  "transport": "https",
+  "priority": 10,
+  "defaultTimeoutBudgetMs": 24000,
+  "enabled": true,
+  "healthTier": "verified",
+  "languages": [
+    "en",
+    "ja",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "ar",
+    "ru",
+    "id"
+  ],
+  "categories": [
+    "sub",
+    "dub"
+  ],
+  "defaultEnabled": true
+}
