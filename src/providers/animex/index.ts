@@ -330,7 +330,9 @@ async function fetchServerCandidates(
   const audio: AudioMode = job.type === "dub" ? "dub" : "sub";
   const out: StreamCandidate[] = [];
 
-  for (const src of rawSources) {
+  for (let i = 0; i < rawSources.length; i += 1) {
+    const src = rawSources[i];
+    if (!src) continue;
     const streamUrl = (src.url ?? src.file ?? "").trim();
     if (!isHttpUrl(streamUrl)) continue;
 
@@ -365,11 +367,12 @@ async function fetchServerCandidates(
     }
 
     const subtitles = collectCompatibleSubtitles(rawTracks, streamUrl, streamHeaders);
-    const subMode = audio === "dub" ? "none" : subtitles.length > 0 ? "soft" : "hard";
+    const subMode = subtitles.length > 0 ? "soft" : audio === "dub" ? "none" : "hard";
+    const serverLabel = rawSources.length > 1 ? `${job.label} ${i + 1}` : job.label;
 
     out.push({
       providerName: PROVIDER_NAME,
-      server: job.label,
+      server: serverLabel,
       url: streamUrl,
       format: isHls ? "hls" : "mp4",
       quality,
@@ -377,6 +380,7 @@ async function fetchServerCandidates(
       bitrateBps,
       audio,
       subMode,
+      ...(audio === "sub" && subMode === "hard" ? { subLang: "en" } : {}),
       headers: streamHeaders,
       latencyMs: Date.now() - startedAtMs,
       ...(subtitles.length > 0 ? { subtitles } : {}),

@@ -273,7 +273,11 @@ export async function extractMegaPlay(input: MegaPlayExtractInput): Promise<Stre
 
   const subtitles = collectSubtitles(payload.tracks);
   const effectiveSubMode: SubMode =
-    input.audio === "dub" ? "none" : subtitles.length > 0 ? "soft" : input.subMode;
+    subtitles.length > 0
+      ? "soft"
+      : input.audio === "dub" || input.audio === "raw"
+        ? "none"
+        : input.subMode;
 
   return {
     providerName: input.providerName,
@@ -285,6 +289,7 @@ export async function extractMegaPlay(input: MegaPlayExtractInput): Promise<Stre
     bitrateBps,
     audio: input.audio,
     subMode: effectiveSubMode,
+    ...(input.audio === "sub" && effectiveSubMode === "hard" ? { subLang: "en" } : {}),
     headers: streamHeaders,
     latencyMs: Date.now() - startedAtMs,
     ...(subtitles.length > 0 ? { subtitles } : {}),

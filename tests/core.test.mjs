@@ -245,8 +245,25 @@ describe("Core Runtime Modules", () => {
     assert.equal(best?.id, "s2");
   });
 
-  it("stream-builder: validates URLs, deduplicates, enforces Krussdomi header rule, and ranks accurately", async () => {
-    const { buildStreams } = await loadCoreModule("src/core/stream-builder.ts");
+  it("stream-builder: validates URLs, deduplicates, enforces Krussdomi header rule, formats two-line NuvioMobile cards, and ranks accurately", async () => {
+    const { buildStreams, cleanServerName, isEnglishSubtitleLang } = await loadCoreModule(
+      "src/core/stream-builder.ts"
+    );
+
+    assert.equal(isEnglishSubtitleLang("en"), true);
+    assert.equal(isEnglishSubtitleLang("eng"), true);
+    assert.equal(isEnglishSubtitleLang("en-US"), true);
+    assert.equal(isEnglishSubtitleLang("English"), true);
+    assert.equal(isEnglishSubtitleLang("es"), false);
+    assert.equal(isEnglishSubtitleLang("de"), false);
+
+    assert.equal(cleanServerName("Anikoto · HD-2 (sub)", "Anikoto"), "HD-2");
+    assert.equal(cleanServerName("MISA SUB", "AniLight"), "Misa");
+    assert.equal(cleanServerName("misa", "AniLight"), "Misa");
+    assert.equal(cleanServerName("SORA", "AnimeX"), "Sora");
+    assert.equal(cleanServerName("Anikoto", "Anikoto"), "Primary");
+    assert.equal(cleanServerName("Vidplay [DUB]", "Xanime"), "Vidplay");
+
     const streams = buildStreams([
       {
         providerName: "TestA",
@@ -259,43 +276,151 @@ describe("Core Runtime Modules", () => {
         headers: {},
       },
       {
-        providerName: "TestA",
-        server: "Hard",
-        url: "https://cdn.example/hard.m3u8",
+        providerName: "Anikoto",
+        server: "Anikoto · HD-1 (sub)",
+        url: "https://cdn.example/hard-en.m3u8",
         format: "hls",
         quality: "1080p",
         audio: "sub",
         subMode: "hard",
+        subLang: "en",
         headers: { Referer: "https://site.example/" },
         latencyMs: 100,
       },
       {
-        providerName: "TestB",
-        server: "Sora",
+        providerName: "Xanime",
+        server: "Mirror",
+        url: "https://cdn.example/hard-unknown.m3u8",
+        format: "hls",
+        quality: "1080p",
+        audio: "sub",
+        subMode: "hard",
+        headers: {},
+        latencyMs: 50,
+      },
+      {
+        providerName: "AnimeX",
+        server: "SORA",
         url: "https://cdn.krussdomi.com/master.m3u8",
         format: "hls",
         quality: "1080p",
         audio: "dual",
         subMode: "soft",
-        codec: "H.264",
+        codec: "avc1.640028",
         bitrateBps: 3_500_000,
         headers: { Referer: "https://animex.one/", Origin: "https://krussdomi.com" },
         latencyMs: 250,
         subtitles: [
-          { id: "en-1", url: "https://subs.example/en.vtt", lang: "en" },
+          { id: "en-1", url: "https://subs.example/en.vtt", lang: "en-us" },
           { id: "bad", url: "ftp://subs.example/bad.vtt", lang: "es" },
         ],
       },
       {
+        providerName: "AniLight",
+        server: "MISA SUB",
+        url: "https://cdn.example/sub-en-many.m3u8",
+        format: "hls",
+        quality: "1080p",
+        audio: "sub",
+        subMode: "soft",
+        codec: "hvc1.1.6.L120.90",
+        bitrateBps: 4_200_000,
+        headers: {},
+        latencyMs: 120,
+        subtitles: [
+          { id: "s1", url: "https://subs.example/1.vtt", lang: "es" },
+          { id: "s2", url: "https://subs.example/2.vtt", lang: "fr" },
+          { id: "s3", url: "https://subs.example/3.vtt", lang: "de" },
+          { id: "s4", url: "https://subs.example/4.vtt", lang: "it" },
+          { id: "s5", url: "https://subs.example/5.vtt", lang: "pt" },
+          { id: "s6", url: "https://subs.example/6.vtt", lang: "ar" },
+          { id: "s7", url: "https://subs.example/7.vtt", lang: "ru" },
+          { id: "s8", url: "https://subs.example/8.vtt", lang: "ja" },
+          { id: "s9", url: "https://subs.example/9.vtt", lang: "english" },
+        ],
+      },
+      {
+        providerName: "AniLight",
+        server: "Direct",
+        url: "https://cdn.example/dub.mp4",
+        format: "mp4",
+        quality: "1080p",
+        audio: "dub",
+        subMode: "none",
+        bitrateBps: 50_000, // below 100k threshold -> omitted
+        headers: {},
+        latencyMs: 80,
+      },
+      {
+        providerName: "AniLight",
+        server: "YUKI",
+        url: "https://cdn.example/dub-sub.m3u8",
+        format: "hls",
+        quality: "1080p",
+        audio: "dub",
+        subMode: "none", // auto-promotes to soft when tracks exist
+        headers: {},
+        latencyMs: 200,
+        subtitles: [
+          { id: "d1", url: "https://subs.example/dub-en.vtt", lang: "eng" },
+          { id: "d2", url: "https://subs.example/dub-es.vtt", lang: "es" },
+          { id: "d3", url: "https://subs.example/dub-fr.vtt", lang: "fr" },
+        ],
+      },
+      {
+        providerName: "Xanime",
+        server: "Primary",
+        url: "https://cdn.example/raw.m3u8",
+        format: "hls",
+        quality: "auto",
+        audio: "raw",
+        subMode: "none",
+        codec: "av01.0.08M.08",
+        headers: {},
+        latencyMs: 90,
+      },
+      {
         providerName: "TestC",
         server: "Low",
-        url: "https://cdn.example/720.m3u8",
+        url: "https://cdn.example/720-no-en.m3u8",
         format: "hls",
         quality: "720p",
         audio: "sub",
         subMode: "soft",
         headers: {},
         latencyMs: 50,
+        subtitles: [
+          { id: "x1", url: "https://subs.example/es.vtt", lang: "es" },
+          { id: "x2", url: "https://subs.example/fr.vtt", lang: "fr" },
+          { id: "x3", url: "https://subs.example/de.vtt", lang: "de" },
+        ],
+      },
+      {
+        providerName: "TestC",
+        server: "Low",
+        url: "https://cdn.example/720-no-en-dup-name.m3u8",
+        format: "hls",
+        quality: "720p",
+        audio: "sub",
+        subMode: "soft",
+        headers: {},
+        latencyMs: 60,
+        subtitles: [
+          { id: "y1", url: "https://subs.example/y1.vtt", lang: "es" },
+          { id: "y2", url: "https://subs.example/y2.vtt", lang: "fr" },
+          { id: "y3", url: "https://subs.example/y3.vtt", lang: "de" },
+        ],
+      },
+      {
+        providerName: "TestC",
+        server: "EmptySoft",
+        url: "https://cdn.example/720-empty-soft.m3u8",
+        format: "hls",
+        quality: "720p",
+        audio: "sub",
+        subMode: "soft",
+        headers: {},
+        latencyMs: 40,
       },
       {
         providerName: "TestB-Dup",
@@ -309,18 +434,46 @@ describe("Core Runtime Modules", () => {
       },
     ]);
 
-    assert.equal(streams.length, 3);
-    // 1080p dual softsub beats 1080p hardsub beats 720p softsub
-    assert.equal(streams[0].url, "https://cdn.krussdomi.com/master.m3u8");
-    assert.equal(streams[0].name, "TestB · 1080p");
+    assert.equal(streams.length, 10);
+
+    // 1. 1080p DUAL Softsub with EN sub + Krussdomi header scoping
+    assert.equal(streams[0].name, "AnimeX · Sora · DUAL · Softsub");
+    assert.equal(streams[0].quality, "1080p · JP/EN Audio · EN Sub · HLS · H.264 · 3.5 Mbps");
     assert.equal(streams[0].title, "Sora · DUAL · Softsub");
-    assert.match(streams[0].description, /HLS · H\.264 · 3\.5 Mbps · 1 sub \(EN\)/);
+    assert.equal(streams[0].description, streams[0].quality);
     assert.equal(streams[0].headers.Referer, undefined);
     assert.equal(streams[0].headers.Origin, "https://krussdomi.com");
     assert.equal(streams[0].subtitles.length, 1);
 
-    assert.equal(streams[1].url, "https://cdn.example/hard.m3u8");
-    assert.equal(streams[2].url, "https://cdn.example/720.m3u8");
+    // 2. 1080p SUB Softsub EN + 8 Subs (faster than DUB+Softsub)
+    assert.equal(streams[1].name, "AniLight · Misa · SUB · Softsub");
+    assert.equal(streams[1].quality, "1080p · EN +8 Subs · HLS · HEVC · 4.2 Mbps");
+    assert.equal(isEnglishSubtitleLang(streams[1].subtitles[0].lang), true); // EN sorted first
+
+    // 3. 1080p DUB Softsub with EN + 2 Subs
+    assert.equal(streams[2].name, "AniLight · Yuki · DUB · Softsub");
+    assert.equal(streams[2].quality, "1080p · EN Audio · EN +2 Subs · HLS");
+
+    // 4. 1080p DUB (no subs, bitrate < 100k omitted)
+    assert.equal(streams[3].name, "AniLight · Direct · DUB");
+    assert.equal(streams[3].quality, "1080p · EN Audio · MP4");
+
+    // 5. 1080p Hardsub EN beats 1080p Hardsub unknown even with higher latency
+    assert.equal(streams[4].name, "Anikoto · HD-1 · SUB · Hardsub");
+    assert.equal(streams[4].quality, "1080p · Burned EN · HLS");
+    assert.equal(streams[5].name, "Xanime · Mirror · SUB · Hardsub");
+    assert.equal(streams[5].quality, "1080p · Hardsub · HLS");
+
+    // 6. 720p Softsub (no EN, 3 subs, duplicate name disambiguated)
+    assert.equal(streams[6].name, "TestC · EmptySoft · SUB · Softsub");
+    assert.equal(streams[6].quality, "720p · Softsub · HLS");
+    assert.equal(streams[7].name, "TestC · Low · SUB · Softsub");
+    assert.equal(streams[7].quality, "720p · No EN · 3 Subs · HLS");
+    assert.equal(streams[8].name, "TestC · Low 2 · SUB · Softsub");
+
+    // 7. Auto RAW with AV1
+    assert.equal(streams[9].name, "Xanime · Primary · RAW");
+    assert.equal(streams[9].quality, "Auto · JP Audio · No Subs · HLS · AV1");
   });
 
   it("html-utils + http: extractElements handles nested tags and getQueryParam avoids URL global", async () => {
@@ -463,7 +616,8 @@ describe("QuickJS WASM Sandbox Harness", () => {
     assert.equal(seenBody, '{"tmdbId":"209867","mediaType":"tv"}');
     assert.equal(run.fetchCalls, 1);
     assert.equal(run.result.length, 1);
-    assert.equal(run.result[0].name, "Mock · 1080p");
+    assert.equal(run.result[0].name, "Mock · S1 · SUB · Softsub");
+    assert.equal(run.result[0].quality, "1080p · Softsub · HLS");
     assert.equal(run.globalsProbe.Buffer, "undefined");
     assert.equal(run.globalsProbe.setTimeout, "undefined");
     assert.equal(run.globalsProbe.WebAssembly, "undefined");

@@ -85,6 +85,7 @@ export interface StreamCandidate {
   readonly quality: string;
   readonly audio: AudioMode;
   readonly subMode: SubMode;
+  readonly subLang?: string;
   readonly headers: Record<string, string>;
   readonly codec?: string;
   readonly bitrateBps?: number;

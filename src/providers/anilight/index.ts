@@ -403,7 +403,8 @@ async function buildChannelCandidates(
 ): Promise<StreamCandidate[]> {
   const subtitles = dedupeSubtitles([collectCaptions(primary), collectCaptions(backup)]);
   const audio: AudioMode = language === "dub" ? "dub" : "sub";
-  const subMode = audio === "dub" ? "none" : subtitles.length > 0 ? "soft" : "hard";
+  const subMode = subtitles.length > 0 ? "soft" : audio === "dub" ? "none" : "hard";
+  const subLang = audio === "sub" && subMode === "hard" ? "en" : undefined;
   const candidates: StreamCandidate[] = [];
 
   const primarySources = Array.isArray(primary?.sources) ? primary.sources : [];
@@ -419,12 +420,13 @@ async function buildChannelCandidates(
     const isHls = (entry.type ?? "").toLowerCase() === "hls" || /\.m3u8(?:[?#]|$)/i.test(url);
     candidates.push({
       providerName: PROVIDER_NAME,
-      server: `${language === "dub" ? "Dub" : "Direct"}${i > 0 ? ` #${i + 1}` : ""}`,
+      server: `Direct${i > 0 ? ` ${i + 1}` : ""}`,
       url,
       format: isHls ? "hls" : "mp4",
       quality: extractQualityLabel(entry.quality),
       audio,
       subMode,
+      ...(subLang ? { subLang } : {}),
       headers: mediaHeaders,
       latencyMs: Date.now() - startedAtMs,
       ...(subtitles.length > 0 ? { subtitles } : {}),
@@ -433,7 +435,7 @@ async function buildChannelCandidates(
 
   const backupSources = Array.isArray(backup?.sources) ? backup.sources : [];
   const backupProxy = backup?.streamProxies?.[0];
-  const backupLabel = backup?.provider ? backup.provider.toUpperCase() : "HLS";
+  const backupLabel = backup?.provider?.trim() || "HLS";
   const backupTasks = backupSources.map((entry, idx) => ({ entry, idx }));
 
   const backupSettled = await runBounded(
@@ -460,7 +462,7 @@ async function buildChannelCandidates(
       const parsed = parseHlsMaster(plRes.value.text, plRes.value.url || url);
       return {
         providerName: PROVIDER_NAME,
-        server: `${backupLabel} ${language.toUpperCase()}${idx > 0 ? ` #${idx + 1}` : ""}`,
+        server: `${backupLabel}${idx > 0 ? ` ${idx + 1}` : ""}`,
         url,
         format: "hls",
         quality: parsed.bestQuality !== "auto" ? parsed.bestQuality : extractQualityLabel(entry.quality),
@@ -468,6 +470,7 @@ async function buildChannelCandidates(
         bitrateBps: parsed.bestBitrateBps,
         audio,
         subMode,
+        ...(subLang ? { subLang } : {}),
         headers: mediaHeaders,
         latencyMs: Date.now() - startedAtMs,
         ...(subtitles.length > 0 ? { subtitles } : {}),

@@ -399,6 +399,7 @@ async function fetchServers(
   const groups = extractMatchingDivSlices(html, ["type"]);
   const out: AnikotoServerLink[] = [];
   const seen = new Set<string>();
+  const labelCounts = new Map<string, number>();
 
   for (const groupHtml of groups) {
     const openEnd = groupHtml.indexOf(">");
@@ -418,7 +419,11 @@ async function fetchServers(
       const linkId = (extractAttr(li.tag, "data-link-id") ?? "").trim();
       if (!linkId || seen.has(linkId)) continue;
       seen.add(linkId);
-      const name = decodeHtmlEntities(stripHtmlTags(li.innerHtml)).trim() || "MegaPlay";
+      const baseName = decodeHtmlEntities(stripHtmlTags(li.innerHtml)).trim() || "MegaPlay";
+      const countKey = `${audio}:${subMode}:${baseName.toLowerCase()}`;
+      const nextCount = (labelCounts.get(countKey) ?? 0) + 1;
+      labelCounts.set(countKey, nextCount);
+      const name = nextCount > 1 ? `${baseName} ${nextCount}` : baseName;
       out.push({ linkId, name, audio, subMode });
     }
   }

@@ -315,8 +315,10 @@ async function resolveEpisodeId(
 }
 
 function mapLanguageCode(label: string): string {
-  const low = label.toLowerCase();
-  if (low.includes("english") || low === "en" || low === "eng") return "en";
+  const low = label.trim().toLowerCase();
+  if (low.includes("english") || low === "en" || low === "eng" || low.startsWith("en-") || low.startsWith("en_") || low.startsWith("eng-")) {
+    return "en";
+  }
   if (low.includes("spanish") || low === "es") return "es";
   if (low.includes("portuguese") || low === "pt") return "pt";
   if (low.includes("french") || low === "fr") return "fr";
@@ -356,16 +358,24 @@ async function resolveNodeCandidates(
   const data = node.data;
   if (!data) return [];
 
-  const audio: AudioMode = (data.src_type ?? "sub").toLowerCase() === "dub" ? "dub" : "sub";
+  const rawType = (data.src_type ?? "sub").trim().toLowerCase();
+  const audio: AudioMode = rawType === "dub" ? "dub" : rawType === "raw" ? "raw" : "sub";
   const subtitles = collectNodeSubtitles(data.track);
-  const subMode = audio === "dub" ? "none" : subtitles.length > 0 ? "soft" : "hard";
+  const subMode = subtitles.length > 0 ? "soft" : audio === "dub" || audio === "raw" ? "none" : "hard";
+  const subLang = audio === "sub" && subMode === "hard" ? "en" : undefined;
 
   const targets: { readonly server: string; readonly url: string }[] = [];
   const seen = new Set<string>();
-  const addTarget = (server: string, rawUrl: string | null | undefined): void => {
+  const labelCounts = new Map<string, number>();
+  const addTarget = (rawServer: string, rawUrl: string | null | undefined): void => {
     const url = (rawUrl ?? "").trim();
     if (!isHttpUrl(url) || !/\.m3u8(?:[?#]|$)/i.test(url) || seen.has(url)) return;
     seen.add(url);
+    const base = rawServer.trim() || "Primary";
+    const countKey = base.toLowerCase();
+    const nextCount = (labelCounts.get(countKey) ?? 0) + 1;
+    labelCounts.set(countKey, nextCount);
+    const server = nextCount > 1 ? `${base} ${nextCount}` : base;
     targets.push({ server, url });
   };
 
@@ -374,7 +384,7 @@ async function resolveNodeCandidates(
     for (let i = 0; i < data.m3u8_lists.length; i += 1) {
       const mirror = data.m3u8_lists[i];
       if (!mirror) continue;
-      addTarget(mirror.name?.trim() || `Mirror #${i + 1}`, mirror.iframe);
+      addTarget(mirror.name?.trim() || `Mirror ${i + 1}`, mirror.iframe);
     }
   }
 
@@ -406,6 +416,7 @@ async function resolveNodeCandidates(
         bitrateBps: parsed.bestBitrateBps,
         audio,
         subMode,
+        ...(subLang ? { subLang } : {}),
         headers: mediaHeaders,
         latencyMs: Date.now() - startedAtMs,
         ...(subtitles.length > 0 ? { subtitles } : {}),
