@@ -4,7 +4,8 @@
 
 import type { Budget } from "./types";
 
-export const DEFAULT_SOFT_BUDGET_MS = 16_000;
+export const DEFAULT_SOFT_BUDGET_MS = 15_000;
+export const DEFAULT_PROBE_BUDGET_MS = 10_000;
 export const DEFAULT_RESERVE_MS = 400;
 
 export function createBudget(

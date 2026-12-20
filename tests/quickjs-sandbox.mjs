@@ -126,7 +126,12 @@ export async function runBundleInQuickJs(
         .then(async () => {
           if (disposed) return null;
           const res = await hostFetch(url, init);
-          const bodyText = await res.text();
+          const clHeader = res.headers?.get ? res.headers.get("content-length") : undefined;
+          const isRangeProbe = Boolean(init?.headers?.Range === "bytes=0-0" || init?.headers?.range === "bytes=0-0");
+          const bodyText =
+            isRangeProbe && res.status === 200 && Number(clHeader) > 2_000_000
+              ? ""
+              : await res.text();
           const headersRecord = {};
           if (res.headers && typeof res.headers.forEach === "function") {
             res.headers.forEach((value, key) => {
@@ -341,4 +346,160 @@ export async function runBundleInQuickJs(
 export async function runBundleFileInQuickJs(filePath, args = [], options = {}) {
   const code = readFileSync(filePath, "utf8");
   return runBundleInQuickJs(code, args, options);
+}
+
+/**
+ * Evaluates a bundle ONCE in a fresh 16 MiB QuickJS VM and runs multiple sequential
+ * `getStreams(...args)` calls inside that same context to measure cold vs warm caching.
+ */
+export async function runBundleCallsInQuickJs(filePath, callsList, options = {}) {
+  const code = readFileSync(filePath, "utf8");
+  const QuickJS = await loadQuickJs();
+  const runtime = QuickJS.newRuntime();
+  runtime.setMemoryLimit(16 * 1024 * 1024);
+  const vm = runtime.newContext();
+  const hostFetch = options.fetchImpl ?? defaultHostFetch;
+  const activePromises = new Set();
+  const pendingDeferreds = new Set();
+  let fetchCalls = 0;
+  let disposed = false;
+
+  try {
+    const consoleObj = vm.newObject();
+    for (const level of ["debug", "warn", "error", "log"]) {
+      const fn = vm.newFunction(level, () => {});
+      vm.setProp(consoleObj, level, fn);
+      fn.dispose();
+    }
+    vm.setProp(vm.global, "console", consoleObj);
+    consoleObj.dispose();
+
+    const bridgeFetchFn = vm.newFunction("__nuvioFetch", (urlHandle, initHandle) => {
+      fetchCalls += 1;
+      const url = vm.getString(urlHandle);
+      const rawInit = initHandle ? vm.dump(initHandle) : undefined;
+      const init = rawInit && typeof rawInit === "object"
+        ? {
+            method: rawInit.method === "POST" ? "POST" : "GET",
+            headers: rawInit.headers && typeof rawInit.headers === "object"
+              ? Object.fromEntries(Object.entries(rawInit.headers).map(([k, v]) => [String(k), String(v)]))
+              : undefined,
+            body: rawInit.body !== undefined ? String(rawInit.body) : undefined,
+          }
+        : undefined;
+      const deferred = vm.newPromise();
+      pendingDeferreds.add(deferred);
+      const job = Promise.resolve()
+        .then(async () => {
+          if (disposed) return null;
+          const res = await hostFetch(url, init);
+          const clHeader = res.headers?.get ? res.headers.get("content-length") : undefined;
+          const isRangeProbe = Boolean(init?.headers?.Range === "bytes=0-0" || init?.headers?.range === "bytes=0-0");
+          const bodyText = isRangeProbe && res.status === 200 && Number(clHeader) > 2_000_000 ? "" : await res.text();
+          const headersRecord = {};
+          if (res.headers && typeof res.headers.forEach === "function") {
+            res.headers.forEach((value, key) => { headersRecord[String(key).toLowerCase()] = String(value); });
+          }
+          return {
+            ok: Boolean(res.ok),
+            status: Number(res.status),
+            url: typeof res.url === "string" ? res.url : url,
+            headers: headersRecord,
+            bodyText: String(bodyText),
+          };
+        })
+        .then(
+          (payload) => {
+            if (disposed || !vm.alive || !pendingDeferreds.has(deferred)) return;
+            pendingDeferreds.delete(deferred);
+            const obj = vm.newObject();
+            const hdrObj = vm.newObject();
+            for (const [k, v] of Object.entries(payload.headers)) {
+              const vh = vm.newString(v); vm.setProp(hdrObj, k, vh); vh.dispose();
+            }
+            const statusH = vm.newNumber(payload.status);
+            const urlH = vm.newString(payload.url);
+            const bodyH = vm.newString(payload.bodyText);
+            vm.setProp(obj, "ok", payload.ok ? vm.true : vm.false);
+            vm.setProp(obj, "status", statusH);
+            vm.setProp(obj, "url", urlH);
+            vm.setProp(obj, "headers", hdrObj);
+            vm.setProp(obj, "bodyText", bodyH);
+            statusH.dispose(); urlH.dispose(); hdrObj.dispose(); bodyH.dispose();
+            deferred.resolve(obj); obj.dispose();
+            drainPendingJobs(runtime);
+          },
+          (err) => {
+            if (disposed || !vm.alive || !pendingDeferreds.has(deferred)) return;
+            pendingDeferreds.delete(deferred);
+            const errH = vm.newString(err instanceof Error ? err.message : String(err));
+            deferred.reject(errH); errH.dispose();
+            drainPendingJobs(runtime);
+          }
+        )
+        .finally(() => activePromises.delete(job));
+      activePromises.add(job);
+      deferred.settled.then(() => { if (!disposed && vm.alive) drainPendingJobs(runtime); });
+      return deferred.handle;
+    });
+    vm.setProp(vm.global, "__nuvioFetch", bridgeFetchFn);
+    bridgeFetchFn.dispose();
+
+    const shimRes = vm.evalCode(`
+      globalThis.fetch = function (url, init) {
+        const c = init ? { method: init.method || "GET", headers: init.headers || undefined, body: init.body !== undefined ? String(init.body) : undefined } : undefined;
+        return globalThis.__nuvioFetch(String(url), c).then(function (d) {
+          const h = d.headers || {};
+          return {
+            ok: Boolean(d.ok), status: d.status, url: d.url,
+            headers: { get: function (n) { const k = String(n || "").toLowerCase(); return Object.prototype.hasOwnProperty.call(h, k) ? h[k] : null; } },
+            text: function () { return Promise.resolve(d.bodyText); },
+            json: function () { return Promise.resolve(JSON.parse(d.bodyText)); },
+          };
+        });
+      };
+      var module = { exports: {} }; var exports = module.exports;
+    `);
+    if (shimRes.error) { shimRes.error.dispose(); throw new Error("shim failed"); }
+    shimRes.value.dispose();
+
+    const evalRes = vm.evalCode(code, "provider.js");
+    if (evalRes.error) { evalRes.error.dispose(); throw new Error("eval failed"); }
+    evalRes.value.dispose();
+
+    const outputs = [];
+    for (const args of callsList) {
+      const beforeFetches = fetchCalls;
+      const t0 = Date.now();
+      const inv = vm.evalCode(`Promise.resolve(module.exports.getStreams.apply(null, ${JSON.stringify(args)})).then(JSON.stringify)`);
+      if (inv.error) { inv.error.dispose(); throw new Error("invoke failed"); }
+      let settled = false; let val = null; let rej = null;
+      const prom = vm.resolvePromise(inv.value); inv.value.dispose();
+      prom.then(
+        (h) => { if (h.error) { rej = vm.dump(h.error); h.error.dispose(); } else { val = vm.dump(h.value); h.value.dispose(); } settled = true; },
+        (e) => { rej = e; settled = true; }
+      );
+      while (!settled) {
+        drainPendingJobs(runtime);
+        if (activePromises.size > 0) await Promise.race(activePromises);
+        else await new Promise((r) => setImmediate(r));
+      }
+      drainPendingJobs(runtime);
+      if (rej !== null) throw new Error(`call rejected: ${JSON.stringify(rej)}`);
+      if (runtime.hasPendingJob()) throw new Error("Dangling pending QuickJS jobs");
+      outputs.push({
+        result: typeof val === "string" ? JSON.parse(val) : val,
+        elapsedMs: Date.now() - t0,
+        fetchCalls: fetchCalls - beforeFetches,
+      });
+    }
+    return outputs;
+  } finally {
+    disposed = true;
+    for (const d of pendingDeferreds) if (d.alive) d.dispose();
+    pendingDeferreds.clear();
+    if (runtime.hasPendingJob()) runtime.executePendingJobs();
+    vm.dispose();
+    runtime.dispose();
+  }
 }

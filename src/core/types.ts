@@ -64,6 +64,7 @@ export interface NuvioSubtitle {
   readonly id: string;
   readonly url: string;
   readonly lang: string;
+  readonly label?: string;
 }
 
 export interface NuvioStream {
@@ -89,6 +90,9 @@ export interface StreamCandidate {
   readonly headers: Record<string, string>;
   readonly codec?: string;
   readonly bitrateBps?: number;
+  readonly sizeBytes?: number;
+  readonly durationMinutes?: number | null;
+  readonly isTvSeries?: boolean;
   readonly latencyMs?: number;
   readonly size?: string;
   readonly subtitles?: readonly NuvioSubtitle[];
@@ -121,6 +125,7 @@ export interface AnimeIdentity {
   readonly format: AnimeFormat;
   readonly year: number | null;
   readonly episodeCount: number | null;
+  readonly durationMinutes?: number | null;
 }
 
 export interface UserConfig {

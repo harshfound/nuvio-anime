@@ -15,6 +15,7 @@
  *    `JSON.parse` on 1+ MB payloads.
  */
 
+import { createLruCache } from "./cache";
 import { debugLog, fetchJson, fetchText } from "./http";
 import { extractTitleTraits } from "./title-matcher";
 import {
@@ -31,22 +32,14 @@ const ARM_API_BASE = "https://arm.haglund.dev/api/v2/themoviedb";
 const ANILIST_GRAPHQL_URL = "https://graphql.anilist.co";
 const CINEMETA_SERIES_BASE = "https://v3-cinemeta.strem.io/meta/series";
 const MAX_CINEMETA_BYTES = 2_000_000;
+const IDENTITY_CACHE_TTL_MS = 30 * 60_000;
 
-const ANILIST_BATCH_QUERY = `
-query ($ids: [Int]) {
-  Page(perPage: 50) {
-    media(id_in: $ids, type: ANIME) {
-      id
-      idMal
-      format
-      seasonYear
-      episodes
-      startDate { year month day }
-      title { english romaji native }
-      synonyms
-    }
-  }
-}`;
+const armCache = createLruCache<ArmEntry[]>(40, IDENTITY_CACHE_TTL_MS);
+const anilistCache = createLruCache<AniListMediaNode[]>(40, IDENTITY_CACHE_TTL_MS);
+const absEpCache = createLruCache<number>(40, IDENTITY_CACHE_TTL_MS);
+
+const ANILIST_BATCH_QUERY =
+  "query($ids:[Int]){Page(perPage:50){media(id_in:$ids,type:ANIME){id idMal format seasonYear episodes duration startDate{year month day}title{english romaji native}synonyms}}}";
 
 export interface ArmEntry {
   readonly imdb?: string | null;
@@ -61,6 +54,7 @@ export interface AniListMediaNode {
   readonly format?: string | null;
   readonly seasonYear?: number | null;
   readonly episodes?: number | null;
+  readonly duration?: number | null;
   readonly startDate?: {
     readonly year?: number | null;
     readonly month?: number | null;
@@ -94,14 +88,11 @@ function normalizeFormat(raw: string | null | undefined): AnimeFormat {
 function toStartTimestamp(node: AniListMediaNode): number {
   const d = node.startDate;
   if (d && typeof d.year === "number" && d.year > 1900) {
-    const month = typeof d.month === "number" && d.month >= 1 && d.month <= 12 ? d.month - 1 : 0;
+    const m = typeof d.month === "number" && d.month >= 1 && d.month <= 12 ? d.month - 1 : 0;
     const day = typeof d.day === "number" && d.day >= 1 && d.day <= 31 ? d.day : 1;
-    return Date.UTC(d.year, month, day);
+    return Date.UTC(d.year, m, day);
   }
-  if (typeof node.seasonYear === "number" && node.seasonYear > 1900) {
-    return Date.UTC(node.seasonYear, 0, 1);
-  }
-  return Number.MAX_SAFE_INTEGER;
+  return typeof node.seasonYear === "number" && node.seasonYear > 1900 ? Date.UTC(node.seasonYear, 0, 1) : Number.MAX_SAFE_INTEGER;
 }
 
 function parsePositiveInt(raw: string | number | undefined): number {
@@ -307,7 +298,10 @@ async function resolveLongRunnerAbsoluteEpisode(
   targetEpisode: number,
   budget: Budget
 ): Promise<number | null> {
-  // Primary: api.ani.zip exact (seasonNumber, episodeNumber) -> absoluteEpisodeNumber (zero-alloc scan)
+  const cacheKey = `${anilistId}:${targetSeason}:${targetEpisode}`;
+  const cached = absEpCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const aniZipUrl = `${ANIZIP_MAPPINGS_BASE}?anilist_id=${encodeURIComponent(String(anilistId))}`;
   const aniZipRes = await fetchText(aniZipUrl, {
     budget,
@@ -316,12 +310,14 @@ async function resolveLongRunnerAbsoluteEpisode(
   });
   if (aniZipRes.ok) {
     const exact = scanAniZipAbsoluteEpisode(aniZipRes.value.text, targetSeason, targetEpisode);
-    if (exact !== null) return exact;
+    if (exact !== null) {
+      absEpCache.set(cacheKey, exact);
+      return exact;
+    }
   } else {
     debugLog("identity", `ani.zip offset skipped (${aniZipRes.error.code})`, aniZipRes.error.message);
   }
 
-  // Fallback: Cinemeta prior-season offset scan
   if (!imdbId) return null;
   const cinemetaUrl = `${CINEMETA_SERIES_BASE}/${encodeURIComponent(imdbId)}.json`;
   const cinRes = await fetchText(cinemetaUrl, {
@@ -334,122 +330,143 @@ async function resolveLongRunnerAbsoluteEpisode(
     return null;
   }
   const offset = scanCinemetaSeasonOffset(cinRes.value.text, targetSeason);
-  return offset !== null && offset > 0 ? offset + targetEpisode : null;
+  if (offset !== null && offset > 0) {
+    const abs = offset + targetEpisode;
+    absEpCache.set(cacheKey, abs);
+    return abs;
+  }
+  return null;
 }
 
-export async function resolveAnimeIdentity(
+export interface ParsedIdentityRequest {
+  readonly tmdbId: string;
+  readonly mediaType: "movie" | "tv";
+  readonly isSeries: boolean;
+  readonly requestedSeason: number;
+  readonly requestedEpisode: number;
+}
+
+export function parseIdentityRequest(
   tmdbIdRaw: string | number,
   mediaTypeRaw: string,
   seasonRaw: string | number | undefined,
-  episodeRaw: string | number | undefined,
-  budget: Budget
-): Promise<Result<AnimeIdentity>> {
+  episodeRaw: string | number | undefined
+): Result<ParsedIdentityRequest> {
   const tmdbId = String(tmdbIdRaw ?? "").trim();
   if (!/^\d+$/.test(tmdbId)) {
     return err("NO_MATCH", `Invalid TMDB ID: "${tmdbId}"`);
   }
-
   const rawMedia = String(mediaTypeRaw ?? "").trim().toLowerCase();
   if (rawMedia !== "tv" && rawMedia !== "series" && rawMedia !== "movie") {
     return err("NO_MATCH", `Unsupported mediaType: "${mediaTypeRaw}"`);
   }
-
   const mediaType = normalizeMediaType(rawMedia);
   const isSeries = mediaType === "tv";
-  const requestedSeason = isSeries ? parsePositiveInt(seasonRaw) : 1;
-  const requestedEpisode = isSeries ? parsePositiveInt(episodeRaw) : 1;
+  return ok({
+    tmdbId,
+    mediaType,
+    isSeries,
+    requestedSeason: isSeries ? parsePositiveInt(seasonRaw) : 1,
+    requestedEpisode: isSeries ? parsePositiveInt(episodeRaw) : 1,
+  });
+}
+
+export async function fetchArmEntries(tmdbId: string, budget: Budget): Promise<Result<ArmEntry[]>> {
+  const cached = armCache.get(tmdbId);
+  if (cached) return ok(cached);
 
   const armUrl = `${ARM_API_BASE}?id=${encodeURIComponent(tmdbId)}&include=imdb,anilist,myanimelist,kitsu`;
   const armRes = await fetchJson<ArmEntry[]>(armUrl, { budget, minRemainingMs: 1_000, maxBytes: 128_000 });
   if (!armRes.ok) return armRes;
-
   if (!Array.isArray(armRes.value) || armRes.value.length === 0) {
-    return err("NO_MATCH", `ARM returned no anime mapping for TMDB ${tmdbId}`);
+    return err("NO_MATCH", `No ARM mapping: ${tmdbId}`);
   }
+  armCache.set(tmdbId, armRes.value);
+  return ok(armRes.value);
+}
 
-  const byAnilistId = new Map<number, ArmEntry>();
+export async function resolveIdentityFromArm(
+  req: ParsedIdentityRequest,
+  armEntries: readonly ArmEntry[],
+  budget: Budget
+): Promise<Result<AnimeIdentity>> {
+  const byAl = new Map<number, ArmEntry>();
   let fallbackImdb: string | null = null;
-
-  for (const row of armRes.value) {
-    if (row && typeof row.imdb === "string" && row.imdb.length > 0 && !fallbackImdb) {
-      fallbackImdb = row.imdb;
-    }
-    if (row && typeof row.anilist === "number" && row.anilist > 0 && !byAnilistId.has(row.anilist)) {
-      byAnilistId.set(row.anilist, row);
-    }
+  for (const row of armEntries) {
+    if (!row) continue;
+    if (typeof row.imdb === "string" && row.imdb && !fallbackImdb) fallbackImdb = row.imdb;
+    if (typeof row.anilist === "number" && row.anilist > 0 && !byAl.has(row.anilist)) byAl.set(row.anilist, row);
   }
 
-  const anilistIds = Array.from(byAnilistId.keys()).slice(0, 50);
-  if (anilistIds.length === 0) {
-    return err("NO_MATCH", `ARM mapping for TMDB ${tmdbId} contained no AniList IDs`);
+  const ids = Array.from(byAl.keys()).slice(0, 50);
+  if (ids.length === 0) return err("NO_MATCH", `No AniList ID: ${req.tmdbId}`);
+
+  const idsKey = ids.join(",");
+  let mediaList = anilistCache.get(idsKey);
+  if (!mediaList) {
+    const gqlRes = await fetchJson<{ data?: { Page?: { media?: AniListMediaNode[] } } }>(
+      ANILIST_GRAPHQL_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ query: ANILIST_BATCH_QUERY, variables: { ids } }),
+        budget,
+        minRemainingMs: 1_000,
+        maxBytes: 256_000,
+      }
+    );
+    if (!gqlRes.ok) return gqlRes;
+    const fetched = gqlRes.value.data?.Page?.media;
+    if (!Array.isArray(fetched) || fetched.length === 0) return err("NO_MATCH", `No AniList media: ${req.tmdbId}`);
+    mediaList = fetched;
+    anilistCache.set(idsKey, mediaList);
   }
 
-  const gqlRes = await fetchJson<{ data?: { Page?: { media?: AniListMediaNode[] } } }>(
-    ANILIST_GRAPHQL_URL,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify({
-        query: ANILIST_BATCH_QUERY.trim(),
-        variables: { ids: anilistIds },
-      }),
-      budget,
-      minRemainingMs: 1_000,
-      maxBytes: 256_000,
-    }
-  );
-  if (!gqlRes.ok) return gqlRes;
-
-  const mediaList = gqlRes.value.data?.Page?.media;
-  if (!Array.isArray(mediaList) || mediaList.length === 0) {
-    return err("NO_MATCH", `AniList returned no media nodes for TMDB ${tmdbId}`);
-  }
-
-  const selection = selectSeasonOrCourEntry(mediaList, isSeries, requestedSeason, requestedEpisode);
-  if (!selection) {
-    return err("NO_MATCH", `No ${mediaType} AniList entry matched TMDB ${tmdbId} S${requestedSeason}E${requestedEpisode}`);
-  }
+  const selection = selectSeasonOrCourEntry(mediaList, req.isSeries, req.requestedSeason, req.requestedEpisode);
+  if (!selection) return err("NO_MATCH", `No match: ${req.tmdbId} S${req.requestedSeason}E${req.requestedEpisode}`);
 
   const node = selection.entry;
-  const armRow = byAnilistId.get(node.id);
-  const imdbId = (typeof armRow?.imdb === "string" && armRow.imdb.length > 0 ? armRow.imdb : null) ?? fallbackImdb;
+  const armRow = byAl.get(node.id);
+  const imdbId =
+    (typeof armRow?.imdb === "string" && armRow.imdb.length > 0 ? armRow.imdb : null) ?? fallbackImdb;
 
   let targetEpisode = selection.targetEpisode;
   let absoluteEpisode: number | null = null;
 
-  if (selection.isSingleLongRunner && requestedSeason > 1) {
+  if (selection.isSingleLongRunner && req.requestedSeason > 1) {
     const resolvedAbs = await resolveLongRunnerAbsoluteEpisode(
       node.id,
       imdbId,
-      requestedSeason,
-      requestedEpisode,
+      req.requestedSeason,
+      req.requestedEpisode,
       budget
     );
     if (resolvedAbs !== null && resolvedAbs > 0) {
       absoluteEpisode = resolvedAbs;
       targetEpisode = resolvedAbs;
     }
-  } else if (isSeries && requestedSeason === 1) {
-    absoluteEpisode = requestedEpisode;
+  } else if (req.isSeries && req.requestedSeason === 1) {
+    absoluteEpisode = req.requestedEpisode;
   }
 
   const english = node.title?.english?.trim() || null;
   const romaji = node.title?.romaji?.trim() || null;
   const native = node.title?.native?.trim() || null;
-  const primary = english ?? romaji ?? native ?? `TMDB ${tmdbId}`;
+  const primary = english ?? romaji ?? native ?? `TMDB ${req.tmdbId}`;
   const synonyms = Array.isArray(node.synonyms)
     ? node.synonyms.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
     : [];
+  const durationMinutes =
+    typeof node.duration === "number" && Number.isFinite(node.duration) && node.duration > 0
+      ? node.duration
+      : null;
 
   return ok({
-    tmdbId,
-    mediaType,
-    isSeries,
-    requestedSeason,
-    requestedEpisode,
+    tmdbId: req.tmdbId,
+    mediaType: req.mediaType,
+    isSeries: req.isSeries,
+    requestedSeason: req.requestedSeason,
+    requestedEpisode: req.requestedEpisode,
     anilistId: node.id,
     malId: node.idMal ?? armRow?.myanimelist ?? null,
     kitsuId: armRow?.kitsu ?? null,
@@ -460,5 +477,20 @@ export async function resolveAnimeIdentity(
     format: normalizeFormat(node.format),
     year: typeof node.seasonYear === "number" ? node.seasonYear : null,
     episodeCount: typeof node.episodes === "number" ? node.episodes : null,
+    durationMinutes,
   });
+}
+
+export async function resolveAnimeIdentity(
+  tmdbIdRaw: string | number,
+  mediaTypeRaw: string,
+  seasonRaw: string | number | undefined,
+  episodeRaw: string | number | undefined,
+  budget: Budget
+): Promise<Result<AnimeIdentity>> {
+  const reqRes = parseIdentityRequest(tmdbIdRaw, mediaTypeRaw, seasonRaw, episodeRaw);
+  if (!reqRes.ok) return reqRes;
+  const armRes = await fetchArmEntries(reqRes.value.tmdbId, budget);
+  if (!armRes.ok) return armRes;
+  return resolveIdentityFromArm(reqRes.value, armRes.value, budget);
 }

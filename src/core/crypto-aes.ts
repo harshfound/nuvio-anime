@@ -63,50 +63,34 @@ function ensureSboxes(): { sbox: Uint8Array; invSbox: Uint8Array } {
 }
 
 function expandKey256(key: Uint8Array, sbox: Uint8Array): Uint8Array {
-  if (key.length !== AES256_KEY_SIZE) {
-    throw new Error(`AES-256 requires a 32-byte key (got ${key.length})`);
-  }
-  const totalBytes = AES_BLOCK_SIZE * (AES256_ROUNDS + 1);
-  const w = new Uint8Array(totalBytes);
+  if (key.length !== AES256_KEY_SIZE) throw new Error(`Bad key length: ${key.length}`);
+  const w = new Uint8Array(AES_BLOCK_SIZE * (AES256_ROUNDS + 1));
   w.set(key, 0);
-
-  let temp0 = 0;
-  let temp1 = 0;
-  let temp2 = 0;
-  let temp3 = 0;
-
-  for (let wordIdx = 8; wordIdx < 60; wordIdx += 1) {
-    const prevOff = (wordIdx - 1) * 4;
-    temp0 = w[prevOff] ?? 0;
-    temp1 = w[prevOff + 1] ?? 0;
-    temp2 = w[prevOff + 2] ?? 0;
-    temp3 = w[prevOff + 3] ?? 0;
-
-    if (wordIdx % 8 === 0) {
-      const rot0 = sbox[temp1] ?? 0;
-      const rot1 = sbox[temp2] ?? 0;
-      const rot2 = sbox[temp3] ?? 0;
-      const rot3 = sbox[temp0] ?? 0;
-      const rcon = RCON[wordIdx / 8 - 1] ?? 0;
-      temp0 = rot0 ^ rcon;
-      temp1 = rot1;
-      temp2 = rot2;
-      temp3 = rot3;
-    } else if (wordIdx % 8 === 4) {
-      temp0 = sbox[temp0] ?? 0;
-      temp1 = sbox[temp1] ?? 0;
-      temp2 = sbox[temp2] ?? 0;
-      temp3 = sbox[temp3] ?? 0;
+  for (let i = 8; i < 60; i += 1) {
+    const p = (i - 1) * 4;
+    let t0 = w[p] ?? 0;
+    let t1 = w[p + 1] ?? 0;
+    let t2 = w[p + 2] ?? 0;
+    let t3 = w[p + 3] ?? 0;
+    if (i % 8 === 0) {
+      const r0 = sbox[t1] ?? 0;
+      t1 = sbox[t2] ?? 0;
+      t2 = sbox[t3] ?? 0;
+      t3 = sbox[t0] ?? 0;
+      t0 = r0 ^ (RCON[i / 8 - 1] ?? 0);
+    } else if (i % 8 === 4) {
+      t0 = sbox[t0] ?? 0;
+      t1 = sbox[t1] ?? 0;
+      t2 = sbox[t2] ?? 0;
+      t3 = sbox[t3] ?? 0;
     }
-
-    const srcOff = (wordIdx - 8) * 4;
-    const dstOff = wordIdx * 4;
-    w[dstOff] = (w[srcOff] ?? 0) ^ temp0;
-    w[dstOff + 1] = (w[srcOff + 1] ?? 0) ^ temp1;
-    w[dstOff + 2] = (w[srcOff + 2] ?? 0) ^ temp2;
-    w[dstOff + 3] = (w[srcOff + 3] ?? 0) ^ temp3;
+    const s = (i - 8) * 4;
+    const d = i * 4;
+    w[d] = (w[s] ?? 0) ^ t0;
+    w[d + 1] = (w[s + 1] ?? 0) ^ t1;
+    w[d + 2] = (w[s + 2] ?? 0) ^ t2;
+    w[d + 3] = (w[s + 3] ?? 0) ^ t3;
   }
-
   return w;
 }
 
@@ -275,7 +259,7 @@ export function base64UrlToBytes(input: string): Uint8Array {
     const v2 = c2 === "=" ? -1 : B64_ALPHABET.indexOf(c2);
     const v3 = c3 === "=" ? -1 : B64_ALPHABET.indexOf(c3);
     if (v0 < 0 || v1 < 0 || (c2 !== "=" && v2 < 0) || (c3 !== "=" && v3 < 0)) {
-      throw new Error("Invalid Base64 character");
+      throw new Error("Bad Base64");
     }
     const n = (v0 << 18) | (v1 << 12) | ((v2 < 0 ? 0 : v2) << 6) | (v3 < 0 ? 0 : v3);
     out.push((n >> 16) & 0xff);
@@ -294,17 +278,11 @@ export function pkcs7Pad(data: Uint8Array, blockSize = AES_BLOCK_SIZE): Uint8Arr
 }
 
 export function pkcs7Unpad(data: Uint8Array): Uint8Array {
-  if (data.length === 0 || data.length % AES_BLOCK_SIZE !== 0) {
-    throw new Error("Invalid padded plaintext length");
-  }
+  if (data.length === 0 || data.length % AES_BLOCK_SIZE !== 0) throw new Error("Bad padlen");
   const padLen = data[data.length - 1] ?? 0;
-  if (padLen < 1 || padLen > AES_BLOCK_SIZE || padLen > data.length) {
-    throw new Error("Invalid PKCS#7 padding byte");
-  }
+  if (padLen < 1 || padLen > AES_BLOCK_SIZE || padLen > data.length) throw new Error("Bad PKCS7");
   for (let i = data.length - padLen; i < data.length; i += 1) {
-    if (data[i] !== padLen) {
-      throw new Error("Corrupted PKCS#7 padding");
-    }
+    if (data[i] !== padLen) throw new Error("Bad PKCS7");
   }
   return data.subarray(0, data.length - padLen);
 }
@@ -336,29 +314,23 @@ export function aes256CbcEncrypt(
 }
 
 export function aes256CbcDecrypt(
-  ciphertext: Uint8Array,
+  ct: Uint8Array,
   key: Uint8Array,
   iv: Uint8Array
 ): Uint8Array {
-  if (iv.length !== AES_BLOCK_SIZE) {
-    throw new Error(`AES-256-CBC requires a 16-byte IV (got ${iv.length})`);
-  }
-  if (ciphertext.length === 0 || ciphertext.length % AES_BLOCK_SIZE !== 0) {
-    throw new Error(`Invalid AES-256-CBC ciphertext length (${ciphertext.length})`);
-  }
+  if (iv.length !== AES_BLOCK_SIZE) throw new Error(`Bad IV: ${iv.length}`);
+  if (ct.length === 0 || ct.length % AES_BLOCK_SIZE !== 0) throw new Error(`Bad CT: ${ct.length}`);
   const { sbox, invSbox } = ensureSboxes();
-  const roundKeys = expandKey256(key, sbox);
-  const out = new Uint8Array(ciphertext.length);
+  const rk = expandKey256(key, sbox);
+  const out = new Uint8Array(ct.length);
   const prev = new Uint8Array(iv);
-  const block = new Uint8Array(AES_BLOCK_SIZE);
-
-  for (let offset = 0; offset < ciphertext.length; offset += AES_BLOCK_SIZE) {
-    block.set(ciphertext.subarray(offset, offset + AES_BLOCK_SIZE), 0);
-    decryptBlock(block, roundKeys, invSbox);
-    for (let i = 0; i < AES_BLOCK_SIZE; i += 1) {
-      out[offset + i] = (block[i] ?? 0) ^ (prev[i] ?? 0);
-    }
-    prev.set(ciphertext.subarray(offset, offset + AES_BLOCK_SIZE), 0);
+  const blk = new Uint8Array(AES_BLOCK_SIZE);
+  for (let off = 0; off < ct.length; off += AES_BLOCK_SIZE) {
+    const slice = ct.subarray(off, off + AES_BLOCK_SIZE);
+    blk.set(slice, 0);
+    decryptBlock(blk, rk, invSbox);
+    for (let i = 0; i < AES_BLOCK_SIZE; i += 1) out[off + i] = (blk[i] ?? 0) ^ (prev[i] ?? 0);
+    prev.set(slice, 0);
   }
   return pkcs7Unpad(out);
 }

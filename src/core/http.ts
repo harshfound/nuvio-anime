@@ -330,6 +330,34 @@ export async function fetchJson<T>(
   }
 }
 
+export async function probeMp4SizeBytes(
+  url: string,
+  headers: Record<string, string>,
+  budget?: Budget
+): Promise<number | null> {
+  if (!isHttpUrl(url)) return null;
+  if (budget && !hasBudget(budget, 800)) return null;
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { ...headers, Range: "bytes=0-0" },
+    });
+    const contentRange = getHeaderValue(res.headers, "content-range");
+    const match = /\/(\d+)\s*$/.exec(contentRange);
+    if (match?.[1]) {
+      const total = Number.parseInt(match[1], 10);
+      if (Number.isFinite(total) && total > 100_000) return total;
+    }
+    if (res.status === 200) {
+      const cl = Number.parseInt(getHeaderValue(res.headers, "content-length"), 10);
+      if (Number.isFinite(cl) && cl > 100_000) return cl;
+    }
+  } catch (cause) {
+    debugLog("http", "MP4 size probe failed", cause instanceof Error ? cause.message : String(cause));
+  }
+  return null;
+}
+
 export function debugLog(scope: string, message: string, detail?: string): void {
   if (typeof console.debug === "function") {
     console.debug(detail ? `[${scope}] ${message} :: ${detail}` : `[${scope}] ${message}`);

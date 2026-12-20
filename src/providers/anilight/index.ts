@@ -1,18 +1,17 @@
 /**
  * AniLight provider for modern Nuvio QuickJS runtime.
  *
- * Pure REST JSON pipeline:
- * 1. Resolves TMDB -> anime identity & acquires a request-scoped `x-source-session`
- *    token (`POST /sources/verify` with `{ token: "direct" }`) concurrently.
- *    Zero shared mutable session cache across invocations.
- * 2. Searches `/search?q=...&hideAdult=true` (bounded concurrency), matches exact
- *    AniList/MAL IDs first, falls back to deterministic title scoring + split-cour math.
- * 3. Fetches primary (1080p MP4) and backup (HLS) sources for sub/dub, resolves
- *    playable URLs via direct `streamProxies[0]` `/e/<token>` (zero HEAD calls),
- *    validates backup `.m3u8` playlists live, and attaches VTT/ASS/SRT captions.
+ * Optimizations:
+ * - Fail-fast ARM validation before hitting AniLight.
+ * - Runs `POST /sources/verify` token acquisition in parallel with AniList GraphQL.
+ * - Bounded lazy LRU caches for `x-source-session` token (10m, auto-refreshed on 401/403)
+ *   and catalog target (30m).
+ * - Probes exact MP4 byte length via 1-byte `GET Range: bytes=0-0` in parallel with HLS checks.
+ * - Passes full raw caption label/lang into canonical `normalizeSubtitles` (no truncation).
  */
 
 import { createBudget, DEFAULT_SOFT_BUDGET_MS, hasBudget } from "../../core/budget";
+import { createLruCache } from "../../core/cache";
 import { runBounded } from "../../core/concurrency";
 import { isValidHlsPlaylist, parseHlsMaster } from "../../core/hls-parser";
 import { decodeHtmlEntities } from "../../core/html-utils";
@@ -23,9 +22,11 @@ import {
   fetchJson,
   fetchText,
   isHttpUrl,
+  probeMp4SizeBytes,
 } from "../../core/http";
-import { resolveAnimeIdentity } from "../../core/identity";
+import { fetchArmEntries, parseIdentityRequest, resolveIdentityFromArm } from "../../core/identity";
 import { buildStreams } from "../../core/stream-builder";
+import { normalizeSubtitles } from "../../core/subtitles";
 import { buildSearchQueries, pickBestMatch, type MatchCandidate } from "../../core/title-matcher";
 import type {
   AnimeFormat,
@@ -59,49 +60,26 @@ interface AniLightMediaItem {
   readonly format?: string | null;
   readonly episodes?: number | null;
   readonly seasonYear?: number | null;
-  readonly startDate?: {
-    readonly year?: number | null;
-    readonly month?: number | null;
-    readonly day?: number | null;
-  } | null;
+  readonly startDate?: { readonly year?: number | null; readonly month?: number | null; readonly day?: number | null } | null;
   readonly isAdult?: boolean;
 }
 
-interface AniLightVerifyResponse {
-  readonly sessionToken?: string;
-}
-
-interface AniLightSourceRaw {
-  readonly quality?: string | number;
-  readonly type?: string;
-  readonly url?: string | readonly string[];
-}
-
-interface AniLightTrackRaw {
-  readonly kind?: string;
-  readonly lang?: string;
-  readonly label?: string;
-  readonly url?: string;
-}
-
+interface AniLightVerifyResponse { readonly sessionToken?: string; }
+interface AniLightSourceRaw { readonly quality?: string | number; readonly type?: string; readonly url?: string | readonly string[]; }
+interface AniLightTrackRaw { readonly kind?: string; readonly lang?: string; readonly label?: string; readonly url?: string; }
 interface AniLightSourcesResponse {
   readonly sources?: readonly AniLightSourceRaw[];
   readonly tracks?: readonly AniLightTrackRaw[];
   readonly streamProxies?: readonly string[];
   readonly provider?: string;
 }
+interface ResolvedTarget { readonly animeId: number; readonly episode: number; }
+interface SourceFetchJob { readonly language: "sub" | "dub"; readonly backup: boolean; }
 
-interface ResolvedTarget {
-  readonly animeId: number;
-  readonly episode: number;
-}
+const sessionCache = createLruCache<string>(2, 10 * 60_000);
+const catalogCache = createLruCache<ResolvedTarget>(40, 30 * 60_000);
 
-interface SourceFetchJob {
-  readonly language: "sub" | "dub";
-  readonly backup: boolean;
-}
-
-function buildApiHeaders(extra: Record<string, string> = {}): Record<string, string> {
+function apiHeaders(extra: Record<string, string> = {}): Record<string, string> {
   return buildBrowserHeaders(SITE_ORIGIN, extra);
 }
 
@@ -116,63 +94,31 @@ function normalizeFormat(raw: string | null | undefined): AnimeFormat {
   return "UNKNOWN";
 }
 
-function normalizeCompactKey(raw: string): string {
+function compactKey(raw: string): string {
   return decodeHtmlEntities(raw).toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
-function collectTitleVariants(item: AniLightMediaItem): string[] {
+function titleVariants(item: AniLightMediaItem): string[] {
   const t = item.title;
-  const raw = [t?.english, t?.romaji, t?.userPreferred, t?.native];
   const out: string[] = [];
-  for (const entry of raw) {
-    if (typeof entry !== "string") continue;
-    const clean = decodeHtmlEntities(entry).trim();
-    if (clean.length > 0) out.push(clean);
+  for (const entry of [t?.english, t?.romaji, t?.userPreferred, t?.native]) {
+    if (typeof entry === "string" && entry.trim().length > 0) out.push(decodeHtmlEntities(entry).trim());
   }
   return out;
 }
 
-function toStartTimestamp(item: AniLightMediaItem): number {
+function startTs(item: AniLightMediaItem): number {
   const d = item.startDate;
   if (d && typeof d.year === "number" && d.year > 1900) {
-    const month = typeof d.month === "number" && d.month >= 1 && d.month <= 12 ? d.month - 1 : 0;
+    const m = typeof d.month === "number" && d.month >= 1 && d.month <= 12 ? d.month - 1 : 0;
     const day = typeof d.day === "number" && d.day >= 1 && d.day <= 31 ? d.day : 1;
-    return Date.UTC(d.year, month, day);
+    return Date.UTC(d.year, m, day);
   }
-  if (typeof item.seasonYear === "number" && item.seasonYear > 1900) {
-    return Date.UTC(item.seasonYear, 0, 1);
-  }
-  return Number.MAX_SAFE_INTEGER;
+  return typeof item.seasonYear === "number" && item.seasonYear > 1900 ? Date.UTC(item.seasonYear, 0, 1) : Number.MAX_SAFE_INTEGER;
 }
 
-function isValidMediaItem(item: AniLightMediaItem): item is AniLightMediaItem & { id: number; slug: string } {
-  return (
-    typeof item.id === "number" &&
-    item.id > 0 &&
-    typeof item.slug === "string" &&
-    item.slug.trim().length > 0 &&
-    item.isAdult !== true
-  );
-}
-
-function toMatchCandidate(item: AniLightMediaItem & { id: number; slug: string }): MatchCandidate {
-  const variants = collectTitleVariants(item);
-  const primary = variants[0] ?? item.slug;
-  return {
-    id: String(item.id),
-    title: primary,
-    titles: {
-      primary,
-      english: typeof item.title?.english === "string" ? decodeHtmlEntities(item.title.english).trim() : null,
-      romaji: typeof item.title?.romaji === "string" ? decodeHtmlEntities(item.title.romaji).trim() : null,
-      native: typeof item.title?.native === "string" ? decodeHtmlEntities(item.title.native).trim() : null,
-    },
-    format: normalizeFormat(item.format),
-    year: typeof item.seasonYear === "number" ? item.seasonYear : null,
-    episodeCount: typeof item.episodes === "number" ? item.episodes : null,
-    anilistId: typeof item.anilistId === "number" ? item.anilistId : null,
-    malId: typeof item.idMal === "number" ? item.idMal : null,
-  };
+function isValidItem(item: AniLightMediaItem): item is AniLightMediaItem & { id: number; slug: string } {
+  return typeof item.id === "number" && item.id > 0 && typeof item.slug === "string" && item.slug.trim().length > 0 && item.isAdult !== true;
 }
 
 function selectTargetForEpisode(
@@ -181,15 +127,14 @@ function selectTargetForEpisode(
   epNum: number
 ): ResolvedTarget {
   if (typeof matched.episodes === "number" && matched.episodes > 0 && epNum > matched.episodes) {
-    const baseKeys = collectTitleVariants(matched).map(normalizeCompactKey).filter((k) => k.length > 0);
+    const baseKeys = titleVariants(matched).map(compactKey).filter((k) => k.length > 0);
     const siblings = items
       .filter((item) => {
         if (item.id === matched.id) return true;
         if (normalizeFormat(item.format) === "MOVIE") return false;
-        const keys = collectTitleVariants(item).map(normalizeCompactKey);
-        return keys.some((k) => baseKeys.some((b) => k.startsWith(b) || b.startsWith(k)));
+        return titleVariants(item).map(compactKey).some((k) => baseKeys.some((b) => k.startsWith(b) || b.startsWith(k)));
       })
-      .sort((a, b) => toStartTimestamp(a) - toStartTimestamp(b) || a.id - b.id);
+      .sort((a, b) => startTs(a) - startTs(b) || a.id - b.id);
 
     let offset = 0;
     for (let i = 0; i < siblings.length; i += 1) {
@@ -199,9 +144,7 @@ function selectTargetForEpisode(
       const isLast = i === siblings.length - 1;
       if (count === null && !isLast) break;
       if (isLast || (count !== null && epNum <= offset + count)) {
-        if (epNum > offset) {
-          return { animeId: cour.id, episode: epNum - offset };
-        }
+        if (epNum > offset) return { animeId: cour.id, episode: epNum - offset };
         break;
       }
       offset += count ?? 0;
@@ -210,28 +153,33 @@ function selectTargetForEpisode(
   return { animeId: matched.id, episode: epNum };
 }
 
-async function acquireSessionToken(budget: Budget): Promise<{ token: string | null; cfBlocked: boolean }> {
+async function acquireToken(budget: Budget, forceRefresh = false): Promise<{ token: string | null; cfBlocked: boolean }> {
+  if (!forceRefresh) {
+    const cached = sessionCache.get("session");
+    if (cached) return { token: cached, cfBlocked: false };
+  }
   const res = await fetchJson<AniLightVerifyResponse>(`${API_BASE}/sources/verify`, {
     method: "POST",
-    headers: buildApiHeaders({ "Content-Type": "application/json" }),
+    headers: apiHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ token: "direct" }),
-    budget,
-    minRemainingMs: 1_500,
-    maxBytes: 64_000,
+    budget, minRemainingMs: 1_200, maxBytes: 64_000,
   });
   if (!res.ok) {
-    debugLog(PROVIDER_ID, `Session verify failed (${res.error.code})`, res.error.message);
+    debugLog(PROVIDER_ID, `Verify failed (${res.error.code})`, res.error.message);
     return { token: null, cfBlocked: res.error.code === "CF_BLOCKED" };
   }
   const token = typeof res.value.sessionToken === "string" ? res.value.sessionToken.trim() : "";
-  return { token: token.length > 0 ? token : null, cfBlocked: false };
+  if (!token) return { token: null, cfBlocked: false };
+  sessionCache.set("session", token);
+  return { token, cfBlocked: false };
 }
 
-async function resolveCatalogTarget(
-  identity: AnimeIdentity,
-  budget: Budget
-): Promise<{ target: ResolvedTarget | null; cfBlocked: boolean }> {
-  const queries = buildSearchQueries(identity, 3);
+async function resolveCatalogTarget(identity: AnimeIdentity, budget: Budget): Promise<{ target: ResolvedTarget | null; cfBlocked: boolean }> {
+  const cacheKey = `${identity.anilistId ?? identity.tmdbId}:${identity.targetEpisode}`;
+  const cached = catalogCache.get(cacheKey);
+  if (cached) return { target: cached, cfBlocked: false };
+
+  const queries = buildSearchQueries(identity, 2);
   if (queries.length === 0) return { target: null, cfBlocked: false };
 
   let cfBlocked = false;
@@ -239,158 +187,113 @@ async function resolveCatalogTarget(
     queries,
     async (query) => {
       if (cfBlocked) return [];
-      const url = `${API_BASE}/search?q=${encodeURIComponent(query)}&hideAdult=true`;
-      const res = await fetchJson<unknown>(url, {
-        headers: buildApiHeaders(),
-        budget,
-        minRemainingMs: 1_500,
-        maxBytes: 256_000,
+      const res = await fetchJson<unknown>(`${API_BASE}/search?q=${encodeURIComponent(query)}&hideAdult=true`, {
+        headers: apiHeaders(), budget, minRemainingMs: 1_200, maxBytes: 256_000,
       });
       if (!res.ok) {
         if (res.error.code === "CF_BLOCKED") cfBlocked = true;
-        debugLog(PROVIDER_ID, `Search failed (${res.error.code})`, res.error.message);
         return [];
       }
       if (!Array.isArray(res.value)) return [];
       return res.value.filter(
-        (entry): entry is AniLightMediaItem & { id: number; slug: string } =>
-          typeof entry === "object" && entry !== null && isValidMediaItem(entry as AniLightMediaItem)
+        (e): e is AniLightMediaItem & { id: number; slug: string } => typeof e === "object" && e !== null && isValidItem(e as AniLightMediaItem)
       );
     },
-    { concurrency: 3, budget, minRemainingMs: 1_000 }
+    { concurrency: 2, budget, minRemainingMs: 900 }
   );
-
   if (cfBlocked) return { target: null, cfBlocked: true };
 
   const byId = new Map<number, AniLightMediaItem & { id: number; slug: string }>();
-  for (const outcome of settled) {
-    if (outcome.status !== "fulfilled") continue;
-    for (const item of outcome.value) {
-      byId.set(item.id, item);
-    }
+  for (const out of settled) {
+    if (out.status !== "fulfilled") continue;
+    for (const item of out.value) byId.set(item.id, item);
   }
-
   const items = Array.from(byId.values());
   if (items.length === 0) return { target: null, cfBlocked: false };
 
   const exact = items.find(
-    (item) =>
-      (identity.anilistId !== null && item.anilistId === identity.anilistId) ||
-      (identity.malId !== null && item.idMal === identity.malId)
+    (item) => (identity.anilistId !== null && item.anilistId === identity.anilistId) || (identity.malId !== null && item.idMal === identity.malId)
   );
+  let target: ResolvedTarget | null = null;
   if (exact) {
-    return { target: selectTargetForEpisode(items, exact, identity.targetEpisode), cfBlocked: false };
+    target = selectTargetForEpisode(items, exact, identity.targetEpisode);
+  } else {
+    const candidates: MatchCandidate[] = items.map((item) => {
+      const primary = titleVariants(item)[0] ?? item.slug;
+      return {
+        id: String(item.id), title: primary,
+        titles: {
+          primary,
+          english: typeof item.title?.english === "string" ? decodeHtmlEntities(item.title.english).trim() : null,
+          romaji: typeof item.title?.romaji === "string" ? decodeHtmlEntities(item.title.romaji).trim() : null,
+          native: typeof item.title?.native === "string" ? decodeHtmlEntities(item.title.native).trim() : null,
+        },
+        format: normalizeFormat(item.format),
+        year: typeof item.seasonYear === "number" ? item.seasonYear : null,
+        episodeCount: typeof item.episodes === "number" ? item.episodes : null,
+        anilistId: typeof item.anilistId === "number" ? item.anilistId : null,
+        malId: typeof item.idMal === "number" ? item.idMal : null,
+      };
+    });
+    const best = pickBestMatch(identity, candidates, 450);
+    const matched = best ? byId.get(Number.parseInt(best.id, 10)) : undefined;
+    if (matched) target = selectTargetForEpisode(items, matched, identity.targetEpisode);
   }
-
-  const candidates = items.map(toMatchCandidate);
-  const best = pickBestMatch(identity, candidates, 450);
-  if (!best) return { target: null, cfBlocked: false };
-  const matched = byId.get(Number.parseInt(best.id, 10));
-  if (!matched) return { target: null, cfBlocked: false };
-  return { target: selectTargetForEpisode(items, matched, identity.targetEpisode), cfBlocked: false };
+  if (target) catalogCache.set(cacheKey, target);
+  return { target, cfBlocked: false };
 }
 
-function firstUrlToken(raw: string | readonly string[] | undefined): string | null {
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    return trimmed.length > 0 ? trimmed : null;
-  }
+function firstToken(raw: string | readonly string[] | undefined): string | null {
+  if (typeof raw === "string") return raw.trim() || null;
   if (Array.isArray(raw)) {
-    for (const item of raw) {
-      if (typeof item === "string" && item.trim().length > 0) return item.trim();
-    }
+    for (const item of raw) if (typeof item === "string" && item.trim()) return item.trim();
   }
   return null;
 }
 
-function resolveDirectPlayableUrl(
-  tokenOrUrl: string,
-  proxyBase: string | undefined
-): string | null {
+function resolveDirectUrl(tokenOrUrl: string, proxyBase: string | undefined): string | null {
   const clean = tokenOrUrl.trim();
   if (!clean) return null;
   if (isHttpUrl(clean)) return clean;
-  if (proxyBase && isHttpUrl(proxyBase)) {
-    return `${proxyBase.replace(/\/+$/, "")}/e/${clean}`;
-  }
-  return null;
+  return proxyBase && isHttpUrl(proxyBase) ? `${proxyBase.replace(/\/+$/, "")}/e/${clean}` : null;
 }
 
-function collectCaptions(payload: AniLightSourcesResponse | null): NuvioSubtitle[] {
-  const tracks = payload?.tracks;
-  if (!Array.isArray(tracks) || tracks.length === 0) return [];
-  const out: NuvioSubtitle[] = [];
-  for (let i = 0; i < tracks.length; i += 1) {
-    const raw = tracks[i];
-    if (!raw) continue;
-    const kind = (raw.kind ?? "captions").toLowerCase();
-    if (kind !== "captions" && kind !== "subtitles") continue;
-    const token = typeof raw.url === "string" ? raw.url.trim() : "";
-    if (!token) continue;
-
-    const url = isHttpUrl(token)
-      ? token
-      : `${API_BASE}/proxy/captions?token=${encodeURIComponent(token)}`;
-    const rawLang = (raw.lang ?? raw.label ?? "en").trim().toLowerCase();
-    const langCode = rawLang.split("-")[0]?.slice(0, 8) || "en";
-    out.push({
-      id: `anilight-${langCode}-${i + 1}`,
-      url,
-      lang: langCode,
-    });
-  }
-  return out;
-}
-
-function extractQualityLabel(raw: string | number | undefined): string {
-  const text = String(raw ?? "").trim();
-  const match = /(\d{3,4})p/i.exec(text);
-  return match?.[1] ? `${match[1]}p` : text || "auto";
-}
-
-function dedupeSubtitles(groups: readonly (readonly NuvioSubtitle[])[]): NuvioSubtitle[] {
-  const seen = new Set<string>();
-  const out: NuvioSubtitle[] = [];
-  for (const group of groups) {
-    for (const sub of group) {
-      if (seen.has(sub.url)) continue;
-      seen.add(sub.url);
-      out.push(sub);
+function collectCaptions(primary: AniLightSourcesResponse | null, backup: AniLightSourcesResponse | null): NuvioSubtitle[] {
+  const rawList: { url: string; lang?: string; label?: string; kind?: string }[] = [];
+  for (const payload of [primary, backup]) {
+    const tracks = payload?.tracks;
+    if (!Array.isArray(tracks)) continue;
+    for (const t of tracks) {
+      if (!t || typeof t.url !== "string" || !t.url.trim()) continue;
+      const token = t.url.trim();
+      const url = isHttpUrl(token) ? token : `${API_BASE}/proxy/captions?token=${encodeURIComponent(token)}`;
+      rawList.push({ url, lang: t.lang, label: t.label, kind: t.kind });
     }
   }
-  return out.sort((a, b) => {
-    const aEn = a.lang.startsWith("en") ? 0 : 1;
-    const bEn = b.lang.startsWith("en") ? 0 : 1;
-    return aEn - bEn;
-  });
+  return normalizeSubtitles(rawList);
 }
 
-async function fetchSourcesPayload(
+function extractQuality(raw: string | number | undefined): string {
+  const text = String(raw ?? "").trim();
+  const m = /(\d{3,4})p/i.exec(text);
+  return m?.[1] ? `${m[1]}p` : text || "auto";
+}
+
+async function fetchSources(
   target: ResolvedTarget,
   job: SourceFetchJob,
-  sessionToken: string,
+  token: string,
   budget: Budget
-): Promise<AniLightSourcesResponse | null> {
-  const url =
-    `${API_BASE}/sources?id=${target.animeId}` +
-    `&episode=${target.episode}` +
-    `&language=${job.language}` +
-    `${job.backup ? "&backup=true" : ""}`;
+): Promise<{ data: AniLightSourcesResponse | null; unauthorized: boolean }> {
+  const url = `${API_BASE}/sources?id=${target.animeId}&episode=${target.episode}&language=${job.language}${job.backup ? "&backup=true" : ""}`;
   const res = await fetchJson<AniLightSourcesResponse>(url, {
-    headers: buildApiHeaders({ "x-source-session": sessionToken }),
-    budget,
-    minRemainingMs: 1_000,
-    maxBytes: 256_000,
+    headers: apiHeaders({ "x-source-session": token }),
+    budget, minRemainingMs: 900, maxBytes: 256_000,
   });
   if (!res.ok) {
-    debugLog(
-      PROVIDER_ID,
-      `Sources ${job.language}${job.backup ? "/backup" : ""} failed (${res.error.code})`,
-      res.error.message
-    );
-    return null;
+    return { data: null, unauthorized: res.error.status === 401 || res.error.status === 403 };
   }
-  return res.value;
+  return { data: res.value, unauthorized: false };
 }
 
 async function buildChannelCandidates(
@@ -398,94 +301,76 @@ async function buildChannelCandidates(
   primary: AniLightSourcesResponse | null,
   backup: AniLightSourcesResponse | null,
   mediaHeaders: Record<string, string>,
+  identity: AnimeIdentity,
   startedAtMs: number,
   budget: Budget
 ): Promise<StreamCandidate[]> {
-  const subtitles = dedupeSubtitles([collectCaptions(primary), collectCaptions(backup)]);
+  const subtitles = collectCaptions(primary, backup);
   const audio: AudioMode = language === "dub" ? "dub" : "sub";
   const subMode = subtitles.length > 0 ? "soft" : audio === "dub" ? "none" : "hard";
-  const subLang = audio === "sub" && subMode === "hard" ? "en" : undefined;
-  const candidates: StreamCandidate[] = [];
+  const isTvSeries = identity.isSeries && identity.format === "TV";
 
   const primarySources = Array.isArray(primary?.sources) ? primary.sources : [];
   const primaryProxy = primary?.streamProxies?.[0];
-  for (let i = 0; i < primarySources.length; i += 1) {
-    const entry = primarySources[i];
-    if (!entry) continue;
-    const token = firstUrlToken(entry.url);
-    if (!token) continue;
-    const url = resolveDirectPlayableUrl(token, primaryProxy);
-    if (!url) continue;
-
-    const isHls = (entry.type ?? "").toLowerCase() === "hls" || /\.m3u8(?:[?#]|$)/i.test(url);
-    candidates.push({
-      providerName: PROVIDER_NAME,
-      server: `Direct${i > 0 ? ` ${i + 1}` : ""}`,
-      url,
-      format: isHls ? "hls" : "mp4",
-      quality: extractQualityLabel(entry.quality),
-      audio,
-      subMode,
-      ...(subLang ? { subLang } : {}),
-      headers: mediaHeaders,
-      latencyMs: Date.now() - startedAtMs,
-      ...(subtitles.length > 0 ? { subtitles } : {}),
-    });
-  }
-
   const backupSources = Array.isArray(backup?.sources) ? backup.sources : [];
   const backupProxy = backup?.streamProxies?.[0];
   const backupLabel = backup?.provider?.trim() || "HLS";
-  const backupTasks = backupSources.map((entry, idx) => ({ entry, idx }));
 
-  const backupSettled = await runBounded(
-    backupTasks,
-    async ({ entry, idx }): Promise<StreamCandidate | null> => {
-      const token = firstUrlToken(entry.url);
-      if (!token) return null;
-      const url = resolveDirectPlayableUrl(token, backupProxy);
-      if (!url) return null;
+  const primaryTasks = primarySources.map((entry, idx) => async (): Promise<StreamCandidate | null> => {
+    const token = firstToken(entry.url);
+    const url = token ? resolveDirectUrl(token, primaryProxy) : null;
+    if (!url) return null;
+    const isHls = (entry.type ?? "").toLowerCase() === "hls" || /\.m3u8(?:[?#]|$)/i.test(url);
+    const sizeBytes = !isHls ? await probeMp4SizeBytes(url, mediaHeaders, budget) : null;
+    return {
+      providerName: PROVIDER_NAME,
+      server: `Direct${idx > 0 ? ` ${idx + 1}` : ""}`,
+      url,
+      format: isHls ? "hls" : "mp4",
+      quality: extractQuality(entry.quality),
+      ...(sizeBytes !== null ? { sizeBytes } : {}),
+      durationMinutes: identity.durationMinutes,
+      isTvSeries,
+      audio,
+      subMode,
+      headers: mediaHeaders,
+      latencyMs: Date.now() - startedAtMs,
+      ...(subtitles.length > 0 ? { subtitles } : {}),
+    };
+  });
 
-      const plRes = await fetchText(url, {
-        headers: mediaHeaders,
-        budget,
-        minRemainingMs: 800,
-        maxBytes: 256_000,
-      });
-      if (!plRes.ok || !isValidHlsPlaylist(plRes.value.text)) {
-        if (!plRes.ok) {
-          debugLog(PROVIDER_ID, `Backup HLS check failed (${plRes.error.code})`, plRes.error.message);
-        }
-        return null;
-      }
+  const backupTasks = backupSources.map((entry, idx) => async (): Promise<StreamCandidate | null> => {
+    const token = firstToken(entry.url);
+    const url = token ? resolveDirectUrl(token, backupProxy) : null;
+    if (!url) return null;
+    const plRes = await fetchText(url, { headers: mediaHeaders, budget, minRemainingMs: 800, maxBytes: 256_000 });
+    if (!plRes.ok || !isValidHlsPlaylist(plRes.value.text)) return null;
+    const parsed = parseHlsMaster(plRes.value.text, plRes.value.url || url);
+    return {
+      providerName: PROVIDER_NAME,
+      server: `${backupLabel}${idx > 0 ? ` ${idx + 1}` : ""}`,
+      url,
+      format: "hls",
+      quality: parsed.bestQuality !== "auto" ? parsed.bestQuality : extractQuality(entry.quality),
+      codec: parsed.bestCodec,
+      bitrateBps: parsed.bestBitrateBps,
+      durationMinutes: identity.durationMinutes,
+      isTvSeries,
+      audio,
+      subMode,
+      headers: mediaHeaders,
+      latencyMs: Date.now() - startedAtMs,
+      ...(subtitles.length > 0 ? { subtitles } : {}),
+    };
+  });
 
-      const parsed = parseHlsMaster(plRes.value.text, plRes.value.url || url);
-      return {
-        providerName: PROVIDER_NAME,
-        server: `${backupLabel}${idx > 0 ? ` ${idx + 1}` : ""}`,
-        url,
-        format: "hls",
-        quality: parsed.bestQuality !== "auto" ? parsed.bestQuality : extractQualityLabel(entry.quality),
-        codec: parsed.bestCodec,
-        bitrateBps: parsed.bestBitrateBps,
-        audio,
-        subMode,
-        ...(subLang ? { subLang } : {}),
-        headers: mediaHeaders,
-        latencyMs: Date.now() - startedAtMs,
-        ...(subtitles.length > 0 ? { subtitles } : {}),
-      };
-    },
-    { concurrency: 3, budget, minRemainingMs: 800 }
-  );
-
-  for (const outcome of backupSettled) {
-    if (outcome.status === "fulfilled" && outcome.value) {
-      candidates.push(outcome.value);
-    }
+  // Run MP4 1-byte Range size probes in parallel with HLS playlist checks
+  const settled = await runBounded([...primaryTasks, ...backupTasks], (fn) => fn(), { concurrency: 4, budget, minRemainingMs: 800 });
+  const out: StreamCandidate[] = [];
+  for (const outcome of settled) {
+    if (outcome.status === "fulfilled" && outcome.value) out.push(outcome.value);
   }
-
-  return candidates;
+  return out;
 }
 
 export async function getStreams(
@@ -496,34 +381,32 @@ export async function getStreams(
   _userConfig: UserConfig = {}
 ): Promise<NuvioStream[]> {
   const budget = createBudget(DEFAULT_SOFT_BUDGET_MS);
-
-  // Fail fast on malformed or non-anime TMDB IDs before contacting AniLight
-  const identityRes = await resolveAnimeIdentity(tmdbId, mediaType, season, episode, budget);
-  if (!identityRes.ok) {
-    debugLog(PROVIDER_ID, `Identity failed (${identityRes.error.code})`, identityRes.error.message);
+  const reqRes = parseIdentityRequest(tmdbId, mediaType, season, episode);
+  if (!reqRes.ok) {
+    debugLog(PROVIDER_ID, `Identity failed (${reqRes.error.code})`, reqRes.error.message);
     return [];
   }
 
-  const identity = identityRes.value;
+  // Fail fast on non-anime TMDB IDs via ARM before touching AniLight
+  const armRes = await fetchArmEntries(reqRes.value.tmdbId, budget);
+  if (!armRes.ok) {
+    debugLog(PROVIDER_ID, `Identity failed (${armRes.error.code})`, armRes.error.message);
+    return [];
+  }
 
-  // Acquire request-scoped session token and resolve catalog entry concurrently
-  const [tokenSettled, catalogSettled] = await Promise.allSettled([
-    acquireSessionToken(budget),
-    resolveCatalogTarget(identity, budget),
+  // Run AniList GraphQL and AniLight session verify IN PARALLEL
+  const [idSettled, tokenSettled] = await Promise.allSettled([
+    resolveIdentityFromArm(reqRes.value, armRes.value, budget),
+    acquireToken(budget),
   ]);
+  if (idSettled.status !== "fulfilled" || !idSettled.value.ok) return [];
+  if (tokenSettled.status !== "fulfilled" || tokenSettled.value.cfBlocked || !tokenSettled.value.token) return [];
 
-  if (tokenSettled.status !== "fulfilled" || tokenSettled.value.cfBlocked || !tokenSettled.value.token) {
-    return [];
-  }
-  if (catalogSettled.status !== "fulfilled" || catalogSettled.value.cfBlocked || !catalogSettled.value.target) {
-    return [];
-  }
+  const identity = idSettled.value.value;
+  let sessionToken = tokenSettled.value.token;
 
-  const sessionToken = tokenSettled.value.token;
-  const catalog = catalogSettled.value;
-  if (!hasBudget(budget, 1_000)) {
-    return [];
-  }
+  const catalog = await resolveCatalogTarget(identity, budget);
+  if (catalog.cfBlocked || !catalog.target || !hasBudget(budget, 900)) return [];
 
   const jobs: SourceFetchJob[] = [
     { language: "sub", backup: false },
@@ -533,16 +416,29 @@ export async function getStreams(
   ];
 
   const startedAtMs = Date.now();
-  const payloadSettled = await runBounded(
+  let payloadSettled = await runBounded(
     jobs,
-    (job) => fetchSourcesPayload(catalog.target as ResolvedTarget, job, sessionToken, budget),
-    { concurrency: 4, budget, minRemainingMs: 1_000 }
+    (job) => fetchSources(catalog.target as ResolvedTarget, job, sessionToken, budget),
+    { concurrency: 4, budget, minRemainingMs: 900 }
   );
 
-  const subPrimary = payloadSettled[0]?.status === "fulfilled" ? payloadSettled[0].value : null;
-  const subBackup = payloadSettled[1]?.status === "fulfilled" ? payloadSettled[1].value : null;
-  const dubPrimary = payloadSettled[2]?.status === "fulfilled" ? payloadSettled[2].value : null;
-  const dubBackup = payloadSettled[3]?.status === "fulfilled" ? payloadSettled[3].value : null;
+  // If cached session token expired server-side (401/403), refresh once cleanly
+  const hadAuthFail = payloadSettled.some((o) => o.status === "fulfilled" && o.value.unauthorized);
+  if (hadAuthFail && payloadSettled.every((o) => o.status !== "fulfilled" || !o.value.data)) {
+    sessionCache.delete("session");
+    const refreshed = await acquireToken(budget, true);
+    if (refreshed.token) {
+      sessionToken = refreshed.token;
+      payloadSettled = await runBounded(
+        jobs,
+        (job) => fetchSources(catalog.target as ResolvedTarget, job, sessionToken, budget),
+        { concurrency: 4, budget, minRemainingMs: 900 }
+      );
+    }
+  }
+
+  const pick = (i: number): AniLightSourcesResponse | null =>
+    payloadSettled[i]?.status === "fulfilled" ? payloadSettled[i].value.data : null;
 
   const mediaHeaders: Record<string, string> = {
     "User-Agent": BROWSER_USER_AGENT,
@@ -550,14 +446,13 @@ export async function getStreams(
     Origin: SITE_ORIGIN,
   };
 
-  const [subSettled, dubSettled] = await Promise.allSettled([
-    buildChannelCandidates("sub", subPrimary, subBackup, mediaHeaders, startedAtMs, budget),
-    buildChannelCandidates("dub", dubPrimary, dubBackup, mediaHeaders, startedAtMs, budget),
+  const [subS, dubS] = await Promise.allSettled([
+    buildChannelCandidates("sub", pick(0), pick(1), mediaHeaders, identity, startedAtMs, budget),
+    buildChannelCandidates("dub", pick(2), pick(3), mediaHeaders, identity, startedAtMs, budget),
   ]);
 
-  const allCandidates: StreamCandidate[] = [];
-  if (subSettled.status === "fulfilled") allCandidates.push(...subSettled.value);
-  if (dubSettled.status === "fulfilled") allCandidates.push(...dubSettled.value);
-
-  return buildStreams(allCandidates);
+  const all: StreamCandidate[] = [];
+  if (subS.status === "fulfilled") all.push(...subS.value);
+  if (dubS.status === "fulfilled") all.push(...dubS.value);
+  return buildStreams(all);
 }

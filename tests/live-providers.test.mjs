@@ -32,9 +32,13 @@ function assertStreamSchema(stream, providerId) {
     for (const sub of stream.subtitles) {
       assert.equal(typeof sub.id, "string");
       assert.equal(typeof sub.lang, "string");
+      assert.equal(typeof sub.label, "string", `${providerId}: subtitle.label must be string`);
+      assert.notEqual(sub.lang.toLowerCase(), "unknown", `${providerId}: subtitle.lang must not be Unknown`);
       assert.match(sub.url, /^https?:\/\//i, `${providerId}: invalid subtitle URL ${sub.url}`);
     }
   }
+  assert.doesNotMatch(stream.name, /\b(?:HLS|MP4|H\.264|HEVC|AV1)\b/i, `${providerId}: clutter in name`);
+  assert.doesNotMatch(stream.quality, /\b(?:HLS|MP4|H\.264|HEVC|AV1)\b/i, `${providerId}: clutter in quality`);
 }
 
 function resolveRelativeUrl(base, target) {
@@ -140,9 +144,24 @@ async function verifySubtitle(sub, headers) {
 }
 
 async function verifyStreamPlayability(stream) {
-  const isHls =
-    stream.description.toUpperCase().includes("HLS") || /\.m3u8(?:[?#]|$)/i.test(stream.url);
-  return isHls ? verifyHlsPlayable(stream) : verifyMp4Playable(stream);
+  if (/\.m3u8(?:[?#]|$)/i.test(stream.url)) return verifyHlsPlayable(stream);
+  if (/\.(?:mp4|mkv|webm)(?:[?#]|$)/i.test(stream.url)) return verifyMp4Playable(stream);
+  const probe = await fetch(stream.url, {
+    headers: { ...stream.headers, Range: "bytes=0-1023" },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const ct = (probe.headers.get("content-type") ?? "").toLowerCase();
+  if (probe.status !== 200 && probe.status !== 206) {
+    return { ok: false, reason: `HTTP ${probe.status}` };
+  }
+  if (ct.includes("mpegurl") || ct.includes("text/plain")) {
+    const sample = (await probe.text()).trimStart();
+    if (sample.startsWith("#EXTM3U")) return verifyHlsPlayable(stream);
+  }
+  if (ct.includes("text/html") || ct.includes("application/json")) {
+    return { ok: false, reason: `non-media content-type (${ct})` };
+  }
+  return { ok: true, detail: `MP4 range ${probe.status} (${ct || "binary"})` };
 }
 
 async function main() {
